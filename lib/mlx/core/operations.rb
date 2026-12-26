@@ -107,8 +107,6 @@ module MLX
       scoped :conv_general, 2, stride: 1, padding: 0, kernel_dilation: 1, input_dilation: 1, groups: 1, flip: false
       operation :synchronize, 0, stream: nil
       operation :device_info, 0, d: nil
-      operation :save_safetensors, 2, metadata: nil
-      operation :save_gguf, 2, metadata: nil
       operation :exporter, 2, shapeless: false, metadata: nil
 
       def arange(*args, step: nil, dtype: nil, stream: nil)

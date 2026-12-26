@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "json"
 require "open3"
 require "tmpdir"
 require_relative "onnx"
@@ -328,23 +329,27 @@ module MLX
       end
     end
 
+    # Archive keys can contain separators. Keep them separate from temporary
+    # paths so that a key never determines where a file is written.
     PY_EXTRACT_NPZ = <<~PY.freeze
-      import os, sys, zipfile
-      src = sys.argv[1]
-      out_dir = sys.argv[2]
+      import json, os, shutil, sys, zipfile
+      src, out_dir = sys.argv[1:]
       with zipfile.ZipFile(src, "r") as zf:
-          zf.extractall(out_dir)
+          members = [entry for entry in zf.infolist() if not entry.is_dir()]
+          for i, member in enumerate(members):
+              with zf.open(member) as array, open(os.path.join(out_dir, f"{i}.npy"), "wb") as output:
+                  shutil.copyfileobj(array, output)
+          print(json.dumps([entry.filename for entry in members]))
     PY
 
     PY_BUILD_NPZ = <<~PY.freeze
-      import os, sys, zipfile
-      out_path = sys.argv[1]
-      in_dir = sys.argv[2]
-      compressed = sys.argv[3] == "1"
-      mode = zipfile.ZIP_DEFLATED if compressed else zipfile.ZIP_STORED
+      import json, os, shutil, sys, zipfile
+      out_path, in_dir, compressed = sys.argv[1:]
+      mode = zipfile.ZIP_DEFLATED if compressed == "1" else zipfile.ZIP_STORED
       with zipfile.ZipFile(out_path, "w", compression=mode, allowZip64=True) as zf:
-          for name in sorted(os.listdir(in_dir)):
-              zf.write(os.path.join(in_dir, name), arcname=name)
+          for i, name in enumerate(json.load(sys.stdin)):
+              with open(os.path.join(in_dir, f"{i}.npy"), "rb") as array, zf.open(name + ".npy", "w", force_zip64=True) as output:
+                  shutil.copyfileobj(array, output)
     PY
 
     module_function
@@ -361,7 +366,12 @@ module MLX
     end
 
     class << self
-      alias_method :native_load, :load if method_defined?(:load)
+      %i[load save save_safetensors save_gguf].each do |name|
+        next unless method_defined?(name)
+
+        alias_method :"native_#{name}", name
+        remove_method(name)
+      end
       alias_method :native_grad, :grad if method_defined?(:grad) && !method_defined?(:native_grad)
       alias_method :native_value_and_grad,
                    :value_and_grad if method_defined?(:value_and_grad) && !method_defined?(:native_value_and_grad)
@@ -408,13 +418,40 @@ module MLX
         return self.stream(stream) { load(file, format, return_metadata) } if stream
         ensure_native!
         format_name = (format || infer_format(file)).to_s
-        if format_name == "npz"
-          raise ArgumentError, "metadata not supported for format npz" if return_metadata
-
-          return load_npz(file)
+        if return_metadata && %w[npy npz].include?(format_name)
+          raise ArgumentError, "metadata not supported for format #{format_name}"
+        end
+        if path_like?(file)
+          return load_path(File.path(file), format_name, return_metadata)
+        end
+        unless file.respond_to?(:read) && %w[npy npz safetensors].include?(format_name)
+          raise ArgumentError, "expected a path or readable IO for npy, npz or safetensors"
         end
 
-        native_load(file, format, return_metadata)
+        # MLX opens file-backed arrays lazily. Finish reading while the
+        # temporary file exists, without taking ownership of the caller's IO.
+        Dir.mktmpdir("mlx-ruby-load") do |dir|
+          path = File.join(dir, "weights.#{format_name}")
+          IO.copy_stream(file, path)
+          result = load_path(path, format_name, return_metadata)
+          eval(result)
+          result
+        end
+      end
+
+      def save(file, array)
+        ensure_native!
+        with_output_path(file, "npy") { |path| native_save(path, array) }
+      end
+
+      def save_safetensors(file, arrays, info = nil, metadata: info)
+        ensure_native!
+        with_output_path(file, "safetensors") { |path| native_save_safetensors(path, arrays, metadata) }
+      end
+
+      def save_gguf(file, arrays, info = nil, metadata: info)
+        ensure_native!
+        native_save_gguf(File.path(file), arrays, metadata)
       end
 
       def savez(file, *args, **kwargs)
@@ -705,29 +742,41 @@ module MLX
         out
       end
 
+      def path_like?(file)
+        file.is_a?(String) || (file.respond_to?(:to_path) && !file.respond_to?(:to_io))
+      end
+
       def infer_format(file)
-        path = file_path(file)
-        ext = File.extname(path).delete_prefix(".")
+        path = path_like?(file) ? File.path(file) : (file.path if file.respond_to?(:path))
+        ext = File.extname(path.to_s).delete_prefix(".")
         raise ArgumentError, "could not infer load format from file extension" if ext.empty?
 
         ext
       end
 
-      def file_path(file)
-        if file.respond_to?(:to_path)
-          file.to_path.to_s
-        else
-          file.to_s
+      def load_path(path, format, metadata)
+        format == "npz" ? load_npz(path) : native_load(path, format, metadata)
+      end
+
+      def with_output_path(file, format)
+        return yield(File.path(file)) if path_like?(file)
+        raise ArgumentError, "expected a path or writable IO" unless file.respond_to?(:write)
+
+        Dir.mktmpdir("mlx-ruby-save") do |dir|
+          path = File.join(dir, "weights.#{format}")
+          yield(path)
+          IO.copy_stream(path, file)
         end
+        nil
       end
 
       def python_bin
         ENV.fetch("PYTHON", "python3")
       end
 
-      def run_python!(*argv)
-        stdout, stderr, status = Open3.capture3(*argv)
-        return if status.success?
+      def run_python!(*argv, stdin_data: "")
+        stdout, stderr, status = Open3.capture3(*argv, stdin_data: stdin_data)
+        return stdout if status.success?
 
         raise RuntimeError, <<~MSG
           python command failed: #{argv.join(" ")}
@@ -738,28 +787,18 @@ module MLX
         MSG
       end
 
-      def load_npz(file)
-        path = file_path(file)
+      def load_npz(path)
         Dir.mktmpdir("mlx-ruby-npz-load") do |dir|
-          run_python!(python_bin, "-c", PY_EXTRACT_NPZ, path, dir)
-          out = {}
-          Dir.glob(File.join(dir, "**", "*.npy")).sort.each do |npy_path|
-            rel = npy_path.delete_prefix(dir + File::SEPARATOR)
-            key = rel.end_with?(".npy") ? rel[0...-4] : rel
-            # Force a materialized copy to avoid keeping many file-backed mmap handles open.
-            value = native_load(npy_path, "npy", false)
-            value = add(value, 0)
+          names = JSON.parse(run_python!(python_bin, "-c", PY_EXTRACT_NPZ, path, dir))
+          names.each_with_index.to_h do |name, index|
+            value = native_load(File.join(dir, "#{index}.npy"), "npy", false)
             eval(value)
-            out[key] = value
+            [name.delete_suffix(".npy"), value]
           end
-          out
         end
       end
 
       def save_npz(file, args, kwargs, compressed)
-        path = file_path(file)
-        path = "#{path}.npz" unless path.end_with?(".npz")
-
         arrays = kwargs.transform_keys(&:to_s)
         args.each_with_index do |value, i|
           key = "arr_#{i}"
@@ -769,14 +808,17 @@ module MLX
           arrays[key] = value
         end
 
-        Dir.mktmpdir("mlx-ruby-npz-save") do |dir|
-          arrays.each do |name, value|
-            array_value = value.is_a?(MLX::Core::Array) ? value : MLX::Core.array(value)
-            save(File.join(dir, "#{name}.npy"), array_value)
+        with_output_path(file, "npz") do |path|
+          path = "#{path}.npz" unless path.end_with?(".npz")
+          Dir.mktmpdir("mlx-ruby-npz-save") do |dir|
+            arrays.each_value.with_index do |value, index|
+              array_value = value.is_a?(MLX::Core::Array) ? value : MLX::Core.array(value)
+              native_save(File.join(dir, "#{index}.npy"), array_value)
+            end
+            run_python!(python_bin, "-c", PY_BUILD_NPZ, path, dir, compressed ? "1" : "0",
+                        stdin_data: JSON.generate(arrays.keys))
           end
-          run_python!(python_bin, "-c", PY_BUILD_NPZ, path, dir, compressed ? "1" : "0")
         end
-
         nil
       end
 
