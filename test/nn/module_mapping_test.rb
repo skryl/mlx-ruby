@@ -35,6 +35,26 @@ class ModuleMappingTest < Minitest::Test
     assert_same model.state["items"], model.items
   end
 
+  def test_read_only_properties_cannot_corrupt_module_state
+    model = N::Linear.new(2, 2)
+    state = model.state
+    refute model.respond_to?(:state=)
+    refute model.respond_to?(:training=)
+    assert_raises(NoMethodError) { model.state = {} }
+    assert_raises(NoMethodError) { model.training = false }
+    assert_same state, model.state
+    assert model.training
+
+    model.no_grad = M.array(1)
+    model.freeze(keys: "weight")
+    assert_equal 1, model.no_grad.item
+    refute model.trainable_parameters.key?("weight")
+    assert model.trainable_parameters.key?("no_grad")
+    model.metadata = Data.define(:step).new(M.array(2))
+    assert_same model.metadata, model.state["metadata"]
+    assert_includes U.tree_flatten(model).map(&:first), "metadata.0"
+  end
+
   def test_static_parameter_filters_and_explicit_leaves
     layer = N::Linear.new(2, 3)
     layer.freeze(keys: "bias")

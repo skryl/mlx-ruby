@@ -7,11 +7,16 @@ module MLX
     class Module
       def initialize
         @training = true
-        @no_grad = Set.new
+        @_no_grad = Set.new
         @state = {}
       end
 
       attr_reader :training
+
+      # A dynamic writer must never replace the live state hash, training
+      # mode or freeze mask with a parameter of the same name.
+      READ_ONLY_WRITERS = %i[state= training= _no_grad=].freeze
+      private_constant :READ_ONLY_WRITERS
 
       # Python's Module is a dict. Keep Ruby's live state hash, and expose
       # the same filters both on the class and on individual layers.
@@ -308,6 +313,8 @@ module MLX
       end
 
       def method_missing(name, *args, &block)
+        return super if READ_ONLY_WRITERS.include?(name)
+
         method_name = name.to_s
         if method_name.match?(/\A[[:alpha:]_]\w*=\z/) && args.size == 1
           key = method_name[0...-1]
@@ -327,6 +334,8 @@ module MLX
       end
 
       def respond_to_missing?(name, include_private = false)
+        return super if READ_ONLY_WRITERS.include?(name)
+
         method_name = name.to_s
         return true if method_name.match?(/\A[[:alpha:]_]\w*=\z/)
         return true if @state.key?(method_name)
@@ -344,7 +353,9 @@ module MLX
 
       private
 
-      attr_reader :no_grad
+      def no_grad
+        @_no_grad
+      end
 
       def assign_member(key, value)
         if storable_member?(value)
@@ -359,7 +370,8 @@ module MLX
       end
 
       def storable_member?(value)
-        value.is_a?(MLX::Core::Array) || value.is_a?(Hash) || value.is_a?(Array) || value.is_a?(Module)
+        value.is_a?(MLX::Core::Array) || value.is_a?(Hash) || value.is_a?(Array) ||
+          value.is_a?(Struct) || value.is_a?(Data) || value.is_a?(Module)
       end
 
       def filter_and_map(filter_fn, map_fn = nil, is_leaf_fn: nil, &block)
