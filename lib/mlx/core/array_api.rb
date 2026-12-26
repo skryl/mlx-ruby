@@ -127,6 +127,7 @@ module MLX
 
       def asarray(value, type = nil, dtype: nil, copy: nil)
         type = resolve_array_dtype(type, dtype)
+        return native_buffer_array(value, type, copy) if value.is_a?(IO::Buffer)
         value = from_dlpack(value) if !value.is_a?(Array) && (value.respond_to?(:__dlpack__) || value.is_a?(DLPackCapsule))
         if value.is_a?(Array) && (!type || dtype_name_for_compare(type) == dtype_name_for_compare(value.dtype))
           return copy ? self.copy(value) : value

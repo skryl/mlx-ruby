@@ -100,6 +100,67 @@ class ArrayProtocolTest < Minitest::Test
     assert_equal [3.0], grad.call(a).to_a
   end
 
+  def test_import_binary_strings_and_buffer_slices
+    bytes = [0, 127, 128, 255].pack("C*")
+    array = M.array(bytes)
+    assert_equal M.uint8, array.dtype
+    assert_equal [0, 127, 128, 255], array.to_a
+    assert_equal [], M.array("".b).to_a
+    assert_raises(ArgumentError) { M.asarray(bytes, copy: false) }
+
+    buffer = IO::Buffer.new(bytes.bytesize)
+    buffer.set_string(bytes)
+    slice = buffer.slice(1, 2)
+    assert_equal [127, 128], M::Array.new(slice).to_a
+    assert_equal [127.0, 128.0], M.asarray(slice, dtype: M.float32).to_a
+    assert_raises(ArgumentError) { M.asarray(slice, copy: false) }
+    owned = M.asarray(buffer, copy: true)
+    buffer.set_string("data")
+    buffer.free
+    assert_equal [0, 127, 128, 255], owned.to_a
+    assert_raises(IO::Buffer::InvalidatedError) { M.asarray(slice) }
+  end
+
+  def test_reimported_buffer_retains_storage_after_release
+    source = M.arange(8)[2..5]
+    shared, copied = source.to_buffer(writable: true) do |buffer|
+      assert_raises(ArgumentError) { M.asarray(buffer, dtype: M.int32, copy: false) }
+      bytes = M.asarray(buffer, copy: false)
+      copy = M.asarray(buffer, copy: true)
+      assert_equal source.nbytes, bytes.size
+      assert_equal M.get_array_buffer_size(source), M.get_array_buffer_size(source, bytes)
+      buffer.set_string([99].pack("l"), 0)
+      [bytes, copy]
+    end
+    source[1] = 0
+    GC.start
+    GC.compact
+    assert_equal [99, 3, 4, 5], M.view(shared, M.int32).to_a
+    assert_equal [2, 3, 4, 5], M.view(copied, M.int32).to_a
+    assert_equal [], M.zeros([2, 0]).to_buffer { |buffer| M.asarray(buffer, copy: false).to_a }
+  end
+
+  def test_page_aligned_buffer_and_pending_work_on_stream_cleanup
+    buffer = IO::Buffer.new(IO::Buffer::PAGE_SIZE * 2, IO::Buffer::MAPPED)
+    buffer.set_string([1, 2, 3].pack("C*"))
+    if M::Metal.is_available
+      shared = M.asarray(buffer, copy: false)
+      assert buffer.locked?
+      assert_raises(IO::Buffer::LockedError) { buffer.free }
+    else
+      assert_raises(ArgumentError) { M.asarray(buffer, copy: false) }
+      shared = M.asarray(buffer)
+    end
+    GC.compact
+    assert_equal [1, 2, 3], shared[0...3].to_a
+    Thread.new do
+      result = M.stream(M.cpu) { shared + 1 }
+      M.async_eval(result)
+      M.clear_streams
+    end.value
+    assert_equal [1, 2, 3], buffer.get_string(0, 3).bytes
+  end
+
   def test_buffer_retains_the_original_view_and_releases_slices
     x = M.arange(6).reshape(2, 3).T
     buffer = x.__buffer__

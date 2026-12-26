@@ -168,6 +168,14 @@ views are packed in logical order. Use `writable: true` for copy-on-write
 access. Earlier computations keep their original values. Ruby may print
 an experimental API warning for `IO::Buffer`.
 
+Use `mx.asarray(buffer)` to read an `IO::Buffer` or binary string as a
+one-dimensional `uint8` array. A `dtype:` option converts each byte. Use
+`mx.view(bytes, mx.int32)` to interpret groups of four bytes as native
+integers. With `copy: false`, MLX must be able to share the storage. This
+works with buffers returned by `to_buffer` and with compatible page-aligned
+Ruby buffers on Metal. MLX holds the latter buffers locked until it releases
+their storage. Use `copy: true` for an independent snapshot.
+
 Run `mlx --version` to check the installed version or `mlx --cmake-dir`
 to locate `MLXConfig.cmake`. `MLX::Extension::CMakeBuild` configures CMake
 with the bundled MLX library and Ruby headers. `MLX::Extension::BuildExtension`

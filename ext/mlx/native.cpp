@@ -1,8 +1,11 @@
 #include <ruby.h>
+#include <ruby/debug.h>
+#include <ruby/encoding.h>
 #include <ruby/io/buffer.h>
 #include <ruby/thread.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -748,6 +751,11 @@ static mx::array tensor_array_from_ruby(
   return build_tensor<double>(value, type);
 }
 
+static mx::array byte_array_from_ruby(
+    VALUE value,
+    const std::optional<mx::Dtype>& dtype,
+    VALUE copy);
+
 static mx::array array_from_ruby(VALUE value, const std::optional<mx::Dtype>& dtype) {
   if (rb_obj_is_kind_of(value, cArray)) {
     ArrayWrapper* wrapper = nullptr;
@@ -756,6 +764,11 @@ static mx::array array_from_ruby(VALUE value, const std::optional<mx::Dtype>& dt
   }
   if (RB_TYPE_P(value, T_ARRAY)) {
     return tensor_array_from_ruby(value, dtype);
+  }
+  if ((RB_TYPE_P(value, T_STRING) &&
+       rb_enc_get_index(value) == rb_ascii8bit_encindex()) ||
+      (RB_TYPE_P(value, T_DATA) && rb_obj_is_kind_of(value, rb_cIOBuffer))) {
+    return byte_array_from_ruby(value, dtype, Qnil);
   }
   if (!is_numeric_scalar(value)) {
     for (auto id :
@@ -8737,7 +8750,18 @@ static VALUE core_new_thread_local_stream(VALUE, VALUE device) {
 
 static VALUE core_clear_streams(VALUE) {
   return with_mlx_errors([&]() -> VALUE {
-    mx::clear_streams();
+    // Stream destruction can block until outstanding work has finished.
+    std::exception_ptr error;
+    auto clear_without_gvl = [](void* data) -> void* {
+      try {
+        mx::clear_streams();
+      } catch (...) {
+        *static_cast<std::exception_ptr*>(data) = std::current_exception();
+      }
+      return nullptr;
+    };
+    rb_thread_call_without_gvl(clear_without_gvl, &error, RUBY_UBF_IO, nullptr);
+    rethrow_captured_exception(error);
     return Qnil;
   });
 }
@@ -8869,6 +8893,108 @@ static VALUE array_bytes(VALUE self) {
 static ID buffer_owner_id() {
   static const ID id = rb_intern("__mlx_buffer_owner__");
   return id;
+}
+
+// A Metal allocation can be released by an MLX worker without the Ruby VM
+// lock. Defer the unlock and removal of the GC root to a Ruby safe point.
+struct BufferLease {
+  VALUE object;
+  BufferLease* next = nullptr;
+  static inline std::atomic<BufferLease*> pending{nullptr};
+
+  static void drain(void*) {
+    auto* lease = pending.exchange(nullptr);
+    while (lease) {
+      rb_io_buffer_try_unlock(lease->object);
+      rb_gc_unregister_address(&lease->object);
+      auto* next = lease->next;
+      delete lease;
+      lease = next;
+    }
+  }
+
+  static std::optional<mx::array> share(VALUE value, void* data, int size) {
+    static const auto job = rb_postponed_job_preregister(0, drain, nullptr);
+    if (job == POSTPONED_JOB_HANDLE_INVALID)
+      return std::nullopt;
+
+    auto buffer = mx::allocator::make_buffer(data, size);
+    if (!buffer.ptr())
+      return std::nullopt;
+
+    auto* lease = new BufferLease{value};
+    rb_io_buffer_lock(value);
+    rb_gc_register_address(&lease->object);
+    auto release = [lease](mx::allocator::Buffer b) {
+      mx::allocator::release(b);
+      lease->next = pending.load();
+      while (!pending.compare_exchange_weak(lease->next, lease)) {
+      }
+      rb_postponed_job_trigger(job);
+    };
+    return mx::array(mx::allocator::Data(buffer, release), {size}, mx::uint8);
+  }
+};
+
+static mx::array byte_array_from_ruby(
+    VALUE value,
+    const std::optional<mx::Dtype>& dtype,
+    VALUE copy) {
+  if (copy != Qnil && copy != Qtrue && copy != Qfalse)
+    rb_raise(rb_eArgError, "copy must be true, false or nil");
+
+  const void* data;
+  size_t size;
+  bool string = RB_TYPE_P(value, T_STRING);
+  if (string) {
+    data = RSTRING_PTR(value);
+    size = RSTRING_LEN(value);
+  } else {
+    rb_io_buffer_get_bytes_for_reading(value, &data, &size);
+  }
+  if (size > std::numeric_limits<int>::max())
+    rb_raise(rb_eArgError, "Byte buffer exceeds the MLX dimension limit");
+  auto count = static_cast<int>(size);
+  auto type = dtype.value_or(mx::uint8);
+
+  if (!string && type == mx::uint8 && copy != Qtrue) {
+    // An exported buffer holds a snapshot even if its Ruby array has since
+    // been reassigned. Keep the MLX allocation independently of the buffer.
+    VALUE owner = rb_ivar_get(value, buffer_owner_id());
+    if (!NIL_P(owner)) {
+      auto source = array_unwrap(rb_ary_entry(owner, 1));
+      if (source.nbytes() == size && (!size || data == source.data<char>())) {
+        mx::array result({count}, type, nullptr, {});
+        result.copy_shared_buffer(source, {1}, {true, true, true}, size);
+        result.set_status(mx::array::Status::available);
+        return result;
+      }
+    }
+    // Only the root of a Ruby-owned allocation can be locked reliably.
+    // A slice's parent or an external string could still be resized.
+    if (size && mxmetal::is_available()) {
+      void* ptr;
+      size_t length;
+      auto flags = rb_io_buffer_get_bytes(value, &ptr, &length);
+      if ((flags & (RB_IO_BUFFER_INTERNAL | RB_IO_BUFFER_MAPPED)) &&
+          !(flags & RB_IO_BUFFER_LOCKED)) {
+        if (auto shared = BufferLease::share(value, ptr, count))
+          return *shared;
+      }
+    }
+  }
+  if (copy == Qfalse)
+    rb_raise(rb_eArgError, "Cannot import this byte buffer without a copy");
+  static const uint8_t empty = 0;
+  auto* bytes = size ? static_cast<const uint8_t*>(data) : &empty;
+  return mx::array(bytes, {count}, type);
+}
+
+static VALUE core_buffer_array(VALUE, VALUE value, VALUE dtype, VALUE copy) {
+  return with_mlx_errors([&]() -> VALUE {
+    return array_wrap(
+        byte_array_from_ruby(value, optional_dtype_from_value(dtype), copy));
+  });
 }
 
 static VALUE array_buffer(VALUE self, VALUE writable) {
@@ -9265,6 +9391,11 @@ extern "C" void Init_native(void) {
   rb_define_method(cArray, "shape", RUBY_METHOD_FUNC(array_shape), 0);
   rb_define_method(cArray, "dtype", RUBY_METHOD_FUNC(array_dtype), 0);
   rb_define_method(cArray, "__bytes__", RUBY_METHOD_FUNC(array_bytes), 0);
+  rb_define_private_method(
+      rb_singleton_class(mCore),
+      "native_buffer_array",
+      RUBY_METHOD_FUNC(core_buffer_array),
+      3);
   rb_define_private_method(
       cArray, "native_buffer", RUBY_METHOD_FUNC(array_buffer), 1);
   rb_define_method(
