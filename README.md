@@ -124,7 +124,7 @@ gem install mlx
 ### Install from source (recommended for development)
 
 ```bash
-git clone --branch update/mlx-0.33.0 --recurse-submodules https://github.com/skryl/mlx-ruby.git
+git clone --recurse-submodules https://github.com/skryl/mlx-ruby.git
 cd mlx-ruby
 bundle install
 bundle exec rake build
@@ -512,9 +512,16 @@ MLX_TEST_REQUIRE_PYTHON=1 bundle exec ruby -Ilib:test test/core/python_parity_te
 ```
 
 The comparison checks the public names in each namespace and runs the same
-operations, layers and training steps on both CPU backends. Set `PYTHON`
-to choose an interpreter. Without `MLX_TEST_REQUIRE_PYTHON=1` these tests
-skip when the Python package is missing.
+operations, layers and training steps on the selected device in both languages.
+LAPACK decompositions use CPU streams. Set `PYTHON` to choose an interpreter.
+Without `MLX_TEST_REQUIRE_PYTHON=1` these tests skip when Python MLX is missing.
+
+For the complete Metal run, install the dependencies with `bundle exec rake deps`
+and require both the Python reference and a working GPU.
+
+```bash
+MLX_REQUIRE_GPU=1 MLX_TEST_REQUIRE_PYTHON=1 MLX_TEST_TIMEOUT=120 bundle exec rake 'test:all[gpu]'
+```
 
 Test task shortcuts:
 

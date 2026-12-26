@@ -1,0 +1,32 @@
+# Changelog
+
+## 0.33.0
+
+This release targets [MLX 0.33.0](https://github.com/ml-explore/mlx/tree/v0.33.0)
+and its Python bindings. Ruby 3.3 or newer and a C++20 compiler are required.
+
+### Upgrading from 0.30.7.6
+
+- Integer arguments to `arange` infer `int32`. Use `dtype: MLX::Core.float32`
+  when subsequent operations require floating point.
+- `sort` and `argsort` default to the last axis. Pass `axis: nil` to sort
+  the flattened array.
+- `MultiOptimizer` reevaluates filters as tensors change. Use
+  `cache_filters: true` for filters that only depend on parameter names.
+- Use a CPU stream for float64 and LAPACK decompositions. Metal support
+  requires the Xcode Metal toolchain on Apple silicon.
+
+### Bindings
+
+- Added keyword arguments, broadcasting and indexing behavior matching
+  MLX Python, including mixed scalar operations and indexed updates.
+- Expanded the FFT, linear algebra, random, quantization, fast kernel and
+  distributed APIs. Added sharded layers and synchronized gradient helpers.
+- Updated neural network layers, losses, initializers, optimizer state and
+  schedules. Compiled functions preserve nested Ruby containers and random
+  state. CPU compilation tolerates Ruby thread wakeups.
+- Added buffer and DLPack interoperability, native extension helpers, the
+  `mlx`, `mlx.launch` and `mlx.distributed_config` commands, and GGUF support.
+- Updated the ONNX exporter to the matching MLX revision. Browser harnesses
+  now accept one-pass input streams. Binary conversion can yield the input
+  specifications used by the exported model.

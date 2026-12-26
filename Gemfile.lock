@@ -22,12 +22,12 @@ PLATFORMS
   ruby
 
 DEPENDENCIES
-  base64
-  benchmark
-  minitest
+  base64 (~> 0.2)
+  benchmark (~> 0.3)
+  minitest (>= 5.20, < 7)
   mlx!
-  ostruct
-  rake
+  ostruct (~> 0.5)
+  rake (~> 13.0)
   rbs (~> 3.0)
 
 BUNDLED WITH
