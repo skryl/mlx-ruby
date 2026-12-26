@@ -127,8 +127,7 @@ module MLX
 
       def call(x)
         x = MLX::NN.sum_gradients(@group).call(x)
-        out = MLX::Core.matmul(x, weight.T)
-        state.key?("bias") ? MLX::Core.add(out, bias) : out
+        state.key?("bias") ? MLX::Core.addmm(bias, x, weight.T) : MLX::Core.matmul(x, weight.T)
       end
 
       def self.from_linear(linear_layer, segments: 1, group: nil)
@@ -158,7 +157,7 @@ module MLX
 
         scale = Math.sqrt(1.0 / input_dims)
         self.weight = MLX::Core.uniform([output_dims, input_dims / n], -scale, scale)
-        self.bias = MLX::Core.uniform([output_dims], -scale, scale) if bias
+        self.bias = MLX::Core.zeros([output_dims]) if bias
       end
 
       def call(x)

@@ -8,6 +8,7 @@ try:
     import mlx.core as mx
     import mlx.nn as nn
     import mlx.optimizers as optim
+    from mlx.utils import tree_flatten
 except ImportError as exc:
     print(exc, file=sys.stderr)
     sys.exit(77)
@@ -61,6 +62,22 @@ def training(name, value, gradient, **options):
 
 
 def run(module, name, args, options):
+    if module is nn.init:
+        mx.random.seed(1729)
+        return result(getattr(module, name)(**options)(*operand(args)))
+    if module is optim.schedulers:
+        if name == "join_schedules":
+            schedule = optim.join_schedules(
+                [optim.linear_schedule(0.25, 1.0, 3), optim.cosine_decay(1.0, 4)], [3]
+            )
+        else:
+            schedule = getattr(module, name)(**options)
+        return result(schedule(*operand(args)))
+    if module == "layer":
+        mx.random.seed(1729)
+        layer = getattr(nn, name)(**{k: operand(v) for k, v in options.items()})
+        output = layer(*operand(args))
+        return result((output, sorted(tree_flatten(layer.parameters())), mx.random.state[0]))
     if module is optim:
         return result(training(name, *operand(args), **options))
     function = getattr(module, name)
@@ -77,6 +94,9 @@ if __name__ == "__main__":
         "random": mx.random,
         "fast": mx.fast,
         "training": optim,
+        "layer": "layer",
+        "init": nn.init,
+        "schedule": optim.schedulers,
         "nn": nn,
         "losses": nn.losses,
     }

@@ -181,7 +181,121 @@ class PythonParityTest < Minitest::Test
     end
   end
 
+  def test_initializers_and_learning_rate_schedules
+    compare do
+      x = M.zeros([3, 4])
+      check(:constant, x, value: 0.25, namespace: :init)
+      check(:identity, M.zeros([3, 3]), namespace: :init)
+      check(:uniform, x, low: -2.0, high: 0.5, namespace: :init)
+      check(:normal, x, mean: -0.5, std: 0.25, namespace: :init)
+      check(:sparse, x, sparsity: 0.5, namespace: :init)
+      check(:orthogonal, x, gain: 0.75, namespace: :init)
+      %i[glorot_normal glorot_uniform he_normal he_uniform].each do |name|
+        check(name, M.zeros([3, 2, 4]), namespace: :init)
+      end
+      steps = M.arange(9)
+      check(:exponential_decay, steps, init: 0.9, decay_rate: 0.5, namespace: :schedule)
+      check(:step_decay, steps, init: 0.9, decay_rate: 0.5, step_size: 3, namespace: :schedule)
+      check(:cosine_decay, steps, init: 0.9, decay_steps: 6, end: 0.2, namespace: :schedule)
+      check(:linear_schedule, steps, init: 0.3, end: 0.6, steps: 5, namespace: :schedule)
+      check(:join_schedules, steps, namespace: :schedule)
+    end
+  end
+
+  def test_quantized_and_distributed_layers
+    compare do
+      x = (M.arange(128, dtype: M.float32) - 64).reshape(2, 64) / 16
+      %i[QuantizedLinear AllToShardedLinear ShardedToAllLinear
+         QuantizedAllToShardedLinear QuantizedShardedToAllLinear].each do |name|
+        check_layer(name, x, input_dims: 64, output_dims: 4)
+      end
+      check_layer(:QuantizedEmbedding, M.array([1, 0, 2]), num_embeddings: 4, dims: 64)
+      %w[mxfp4 nvfp4 mxfp8].each do |mode|
+        check_layer(:QuantizedLinear, x, input_dims: 64, output_dims: 4, bias: false, mode: mode)
+      end
+    end
+  end
+
+  def test_layer_outputs_parameters_and_random_state
+    compare do
+      x = (M.arange(24, dtype: M.float32) - 8).reshape(2, 3, 4) / 8
+      h = M.array([[0.2, 0.1], [0.0, 0.3]])
+      image = x.reshape(1, 3, 4, 2)
+      volume = x.reshape(1, 2, 2, 3, 2)
+      %i[CELU ELU GELU GLU HardShrink HardTanh Hardswish Identity LeakyReLU LogSigmoid LogSoftmax Mish
+         PReLU ReLU ReLU2 ReLU6 SELU SiLU Sigmoid Softmax Softmin Softplus Softshrink Softsign Step Tanh].each do |name|
+        check_layer(name, x)
+      end
+      check_layer(:Linear, x, input_dims: 4, output_dims: 2)
+      check_layer(:Bilinear, x, x, input1_dims: 4, input2_dims: 4, output_dims: 3)
+      check_layer(:Embedding, M.array([[0, 1, 2], [1, 3, 2]]), num_embeddings: 4, dims: 3)
+      check_layer(:Conv1d, x, in_channels: 4, out_channels: 4, kernel_size: 2, groups: 2)
+      check_layer(:Conv2d, image, in_channels: 2, out_channels: 4, kernel_size: 2, groups: 2)
+      check_layer(:Conv3d, volume, in_channels: 2, out_channels: 3, kernel_size: 2)
+      [x, image, volume].each_with_index do |input, i|
+        check_layer(:"ConvTranspose#{i + 1}d", input, in_channels: input.shape.last, out_channels: 2,
+                    kernel_size: 2, stride: 2, padding: 1, output_padding: 1)
+        check_layer(:"MaxPool#{i + 1}d", input, kernel_size: 2, stride: 1, padding: 1)
+        check_layer(:"AvgPool#{i + 1}d", input, kernel_size: 2, stride: 1)
+      end
+      %i[RNN GRU LSTM].each do |name|
+        check_layer(name, x, input_size: 4, hidden_size: 2)
+        check_layer(name, x, h, input_size: 4, hidden_size: 2, bias: false)
+      end
+      check_layer(:Dropout, x, p: 0.3)
+      check_layer(:Dropout2d, image, p: 0.3)
+      check_layer(:Dropout3d, volume, p: 0.3)
+      check_layer(:LayerNorm, x, dims: 4, bias: false)
+      check_layer(:RMSNorm, x, dims: 4)
+      check_layer(:BatchNorm, x, num_features: 4)
+      check_layer(:InstanceNorm, image, dims: 2, affine: true)
+      [false, true].each { |flag| check_layer(:GroupNorm, x, num_groups: 2, dims: 4, pytorch_compatible: flag) }
+      check_layer(:RoPE, x, dims: 4, partial_rotary_factor: 0.5)
+      check_layer(:ALiBi, x.reshape(1, 2, 3, 4))
+      check_layer(:SinusoidalPositionalEncoding, x[0, 0], dims: 4)
+      check_layer(:Upsample, image, scale_factor: 1.5)
+      %w[linear cubic].each do |mode|
+        check_layer(:Upsample, image, scale_factor: 1.5, mode: mode, align_corners: true)
+        check_layer(:Upsample, image, scale_factor: 0.75, mode: mode, antialias: true)
+      end
+      check_layer(:MultiHeadAttention, x, x, x, dims: 4, num_heads: 2, bias: true)
+      check_layer(:TransformerEncoderLayer, x, nil, dims: 4, num_heads: 2, mlp_dims: 8)
+      check_layer(:TransformerDecoderLayer, x, x, nil, nil, dims: 4, num_heads: 2, norm_first: false)
+      check_layer(:Transformer, x, x, nil, nil, nil, dims: 4, num_heads: 2, mlp_dims: 8,
+                  num_encoder_layers: 1, num_decoder_layers: 1)
+    end
+  end
+
   private
+
+  def check_layer(name, *inputs, **options)
+    check(name, *inputs, namespace: :layer, **options)
+  end
+
+  def schedule_result(name, steps, **options)
+    schedules = MLX::Optimizers
+    schedule = if name == :join_schedules
+      schedules.join_schedules([schedules.linear_schedule(0.25, 1.0, 3), schedules.cosine_decay(1.0, 4)], [3])
+    else
+      schedules.public_send(name, **options)
+    end
+    schedule.call(steps)
+  end
+
+  def seeded
+    previous = M::Random.state.dup
+    M::Random.seed(1729)
+    yield
+  ensure
+    M::Random.state.replace(previous)
+  end
+
+  def layer_result(name, *inputs, **options)
+    layer = MLX::NN.const_get(name).new(**options)
+    output = layer.call(*inputs)
+    parameters = MLX::Utils.tree_flatten(layer.parameters).sort_by(&:first)
+    [output, parameters, M::Random.state.first]
+  end
 
   def training(name, value, gradient, **options)
     if name == :value_and_grad
@@ -208,7 +322,14 @@ class PythonParityTest < Minitest::Test
       yield
       reference_results.zip(@cases).each do |expected, (namespace, name, args, options)|
         options = options.merge(as_array: true) if %i[allclose array_equal].include?(name)
-        result = if namespace == :training
+        result = case namespace
+        when :init
+          seeded { MLX::NN::Init.public_send(name, **options).call(*args) }
+        when :schedule
+          schedule_result(name, *args, **options)
+        when :layer
+          seeded { layer_result(name, *args, **options) }
+        when :training
           training(name, *args, **options)
         else
           MODULES.fetch(namespace).public_send(name, *args, **options)

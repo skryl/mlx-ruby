@@ -57,7 +57,7 @@ module MLX
 
         x.shape[sequence_axis].times do |idx|
           rz = MLX::Core.take(x_rz, idx, sequence_axis)
-          h_proj_n = nil
+          h_proj_n = self.bhn
 
           unless hidden.nil?
             h_proj = MLX::Core.matmul(hidden, self.Wh.T)
@@ -69,7 +69,7 @@ module MLX
           rz = MLX::Core.sigmoid(rz)
           r, z = MLX::Core.split(rz, 2, rz.ndim - 1)
           n = MLX::Core.take(x_n, idx, sequence_axis)
-          n = MLX::Core.add(n, MLX::Core.multiply(r, h_proj_n)) unless hidden.nil?
+          n = MLX::Core.add(n, MLX::Core.multiply(r, h_proj_n)) unless h_proj_n.nil?
           n = MLX::Core.tanh(n)
 
           if hidden.nil?

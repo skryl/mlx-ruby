@@ -70,6 +70,23 @@ class Mlx033NNTest < Minitest::Test
     assert_values [-1, 0, 0, 1], N::HardShrink.new(lambd: 0.3).call(M.array([-1.0, -0.2, 0.3, 1.0]))
   end
 
+  def test_sharded_to_all_linear_starts_with_zero_bias
+    projection = N::ShardedToAllLinear.new(4, 3)
+    assert_equal [0.0, 0.0, 0.0], projection.bias.to_a
+    assert_equal [[0.0, 0.0, 0.0]], projection.call(M.zeros([1, 4])).to_a
+  end
+
+  def test_gru_uses_hidden_bias_even_when_the_initial_state_is_implicit
+    gru = N::GRU.new(1, 1)
+    gru.Wx = M.zeros([3, 1])
+    gru.Wh = M.zeros([3, 1])
+    gru.b = M.zeros(3)
+    gru.bhn = M.array([2.0])
+    x = M.zeros([1, 2, 1])
+    assert_values [0.5 * Math.tanh(1), 0.75 * Math.tanh(1)], gru.call(x)
+    assert_equal gru.call(x, M.zeros([1, 1])).to_a, gru.call(x).to_a
+  end
+
   def test_sparse_and_rectangular_orthogonal_initialization
     sparse = N::Init.sparse(sparsity: 0.4).call(M.zeros([4, 5]))
     assert_equal [2] * 4, M.count_nonzero(M.equal(sparse, 0), axis: 1).to_a
