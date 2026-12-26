@@ -2,6 +2,12 @@ name: Metal GPU tests
 
 on:
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Apple silicon runner image
+        type: choice
+        options: [macos-15, macos-26]
+        default: macos-15
   push:
     branches: ['update/**']
     paths: ['.github/workflows/gpu.yml']
@@ -11,7 +17,7 @@ permissions:
 
 jobs:
   metal:
-    runs-on: macos-26
+    runs-on: ${{ inputs.macos || 'macos-15' }}
     timeout-minutes: 120
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: 3

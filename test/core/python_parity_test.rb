@@ -120,7 +120,7 @@ class PythonParityTest < Minitest::Test
       check(:asarray, a, dtype: M.int16, copy: true)
       check(:from_dlpack, a, copy: true)
       check(:full, [2, 3], 1.25, dtype: M.float16)
-      check(:identity, 3, dtype: M.int64)
+      check(:identity, 3, dtype: M.int32)
       check(:squeeze, a.reshape(1, 3, 1, 4), axis: [0, 2])
       check(:moveaxis, a, 0, -1)
       check(:swapaxes, a, 1, 0)
@@ -143,6 +143,13 @@ class PythonParityTest < Minitest::Test
       check(:issubdtype, M.float16, M.float32)
       check(:can_cast, M.float16, M.float32)
       check(:result_type, a, v)
+    end
+    # MLX constructs an identity matrix with scatter. Its GPU kernel
+    # cannot write 64-bit integers, so exercise that dtype on CPU.
+    compare(device: M.cpu) { check(:identity, 3, dtype: M.int64) }
+    if M.default_device.type == :gpu
+      error = assert_raises(RuntimeError) { M.identity(3, dtype: M.int64).to_a }
+      assert_match(/GPU scatter.*int64/, error.message)
     end
   end
 
