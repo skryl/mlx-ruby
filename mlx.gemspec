@@ -35,6 +35,7 @@ Gem::Specification.new do |spec|
       "submodules/mlx/cmake/**/*",
       "submodules/mlx/mlx/**/*",
       "submodules/mlx-onnx/CMakeLists.txt",
+      "submodules/mlx-onnx/cmake/MLXExport.cmake",
       "submodules/mlx-onnx/LICENSE",
       "submodules/mlx-onnx/include/**/*",
       "submodules/mlx-onnx/src/**/*"

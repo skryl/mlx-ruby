@@ -122,6 +122,7 @@ module TestSupport
         File.join(REPO_ROOT, "submodules", "mlx"),
         File.join(REPO_ROOT, "submodules", "mlx-onnx", "src"),
         File.join(REPO_ROOT, "submodules", "mlx-onnx", "include"),
+        File.join(REPO_ROOT, "submodules", "mlx-onnx", "cmake"),
         File.join(REPO_ROOT, "cmake"),
         File.join(REPO_ROOT, "CMakeLists.txt")
       ]

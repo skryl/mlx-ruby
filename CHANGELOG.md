@@ -32,3 +32,5 @@ and its Python bindings. Ruby 3.3 or newer and a C++20 compiler are required.
   specifications used by the exported model.
 - ONNX exports preserve the rounding from explicit bfloat16 casts on
   opset 13 or newer, including when computations return to float32.
+- Exported MLX functions now preserve the logical order of transposed
+  and sliced weights. The file format remains compatible with Python MLX.

@@ -205,6 +205,7 @@ cmake_configure = [
   mlx_build_dir,
   "-DCMAKE_BUILD_TYPE=Release",
   "-DCMAKE_INSTALL_PREFIX=#{mlx_install_dir}",
+  "-DCMAKE_PROJECT_mlx_INCLUDE=#{File.join(mlx_onnx_root, 'cmake', 'MLXExport.cmake')}",
   "-DMLX_BUILD_TESTS=OFF",
   "-DMLX_BUILD_EXAMPLES=OFF",
   "-DMLX_BUILD_BENCHMARKS=OFF",

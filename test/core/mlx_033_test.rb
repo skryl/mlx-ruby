@@ -250,4 +250,18 @@ class Mlx033Test < Minitest::Test
       assert_equal [2, 4, 6, 8], double.call(@x).to_a
     end
   end
+
+  def test_export_round_trips_evaluated_noncontiguous_weights
+    weight = M.arange(12, dtype: M.float32).reshape(4, 3).T
+    bias = M.arange(8, dtype: M.float32)[(1...8).step(2)]
+    M.eval(weight, bias)
+    x = M.ones([2, 3])
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, "linear.mlxfn")
+      M.export_function(path, ->(a) { M.matmul(a, weight) + bias }, x, metadata: "linear")
+      imported, metadata = M.import_function(path, return_metadata: true)
+      assert_equal "linear", metadata
+      assert_equal [[4, 15, 26, 37]] * 2, imported.call(x).to_a
+    end
+  end
 end

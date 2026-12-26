@@ -685,7 +685,11 @@ ruby -e 'require "rbconfig"; puts RbConfig::CONFIG["host_cpu"]'
 - Keep generated parity artifacts under `test/reports/` (not source-controlled paths).
 - Follow upstream MLX contributor guidance where applicable: [mlx/CONTRIBUTING.md](https://github.com/ml-explore/mlx/blob/main/CONTRIBUTING.md).
 
-CI currently runs on `ubuntu-22.04` and `macos-14` with Ruby `3.4` and `4.0`.
+The [CPU matrix](.github/workflows/build_and_test.yml) tests Ruby 3.4, 4.0
+and 4.1 on Ubuntu 24.04. The [Metal workflow](.github/workflows/gpu.yml)
+requires an Apple GPU and tests the same Ruby versions. Pull requests also
+run the CPU and Metal suites on macOS 15. The [release workflow](.github/workflows/release.yml)
+builds and installs the gem on Ruby 4.1 and defaults to a dry run.
 
 ## License
 
