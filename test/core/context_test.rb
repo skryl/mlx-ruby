@@ -28,6 +28,24 @@ class ContextTest < Minitest::Test
     assert_equal :value, { initial => :value }.fetch(M.default_stream(before))
   end
 
+  def test_device_capabilities_and_explicit_stream
+    stream = M.new_thread_unsafe_stream(device: M.cpu)
+    assert_instance_of M::Stream, stream
+    assert_equal 3, M.add(1, 2, stream: stream).item
+    assert_operator M.get_memory_limit, :>, 0
+    assert_instance_of Array, M::Cuda.get_arch_list
+    assert_includes [true, false], M::Metal.is_nax_available
+    return if M::Metal.is_available
+
+    # A non-Metal build accepts the capture API as a no-op.
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, "trace.gputrace")
+      assert_nil M::Metal.start_capture(path)
+      assert_nil M::Metal.stop_capture
+      refute File.exist?(path)
+    end
+  end
+
   def test_thread_local_stream_resolves_independently_on_each_thread
     stream = M.new_thread_local_stream(M.cpu)
     assert_instance_of M::ThreadLocalStream, stream
@@ -78,6 +96,8 @@ class ContextTest < Minitest::Test
         assert_equal 3, M.get_printoptions.precision
         context.__exit__
         assert_equal 1, M.get_printoptions.precision
+        M.set_printoptions(precision: 6)
+        assert_equal 6, M.get_printoptions.precision
       end
     end
     assert_equal saved, M.get_printoptions
@@ -92,6 +112,7 @@ class ContextTest < Minitest::Test
       x = M.array([1.0, 2.0])
       assert_raises(ArgumentError) do
         M.exporter(file: path, fun: ->(z) { z.square }, metadata: "scoped export") do |exporter|
+          assert_instance_of M::FunctionExporter, exporter
           exporter.call(x)
           raise ArgumentError, "abort"
         end

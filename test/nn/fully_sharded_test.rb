@@ -15,6 +15,8 @@ class FullyShardedTest < Minitest::Test
     layer.weight = mx.arange(8, mx.float32).reshape(4, 2)
     layer.bias = mx.arange(4, mx.float32)
     sharded = nn.fully_shard(layer, group: group)
+    raise "expected a sharded module" unless sharded.is_a?(nn::FullyShardedModule)
+    raise "double wrapping" unless nn.fully_shard(sharded, group: group).equal?(sharded)
     input = mx.array([[1.0, 2.0]])
     output = sharded.call(input).to_a
     loss, grads = nn.value_and_grad(sharded, ->(x) { sharded.call(x).sum }).call(input)

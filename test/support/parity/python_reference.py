@@ -140,6 +140,7 @@ if __name__ == "__main__":
         "schedule": optim.schedulers,
         "nn": nn,
         "losses": nn.losses,
+        "upsample": nn.layers.upsample,
     }
     if sys.argv[1:] == ["--inventory"]:
         print(json.dumps({"version": mx.__version__, "results": inventory()}))

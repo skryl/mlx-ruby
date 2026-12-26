@@ -9,13 +9,13 @@ class PythonParityTest < Minitest::Test
   M = MLX::Core
   REFERENCE = File.expand_path("../support/parity/python_reference.py", __dir__)
   MODULES = { core: M, linalg: M::Linalg, fft: M::FFT, random: M::Random, fast: M::Fast,
-              nn: MLX::NN, losses: MLX::NN::Losses }.freeze
+              nn: MLX::NN, losses: MLX::NN::Losses, upsample: MLX::NN }.freeze
 
   def test_public_api_in_each_namespace
     namespaces = MODULES.merge(config: M::Config, cuda: M::Cuda, metal: M::Metal,
                                distributed: M::Distributed, init: MLX::NN::Init, optimizers: MLX::Optimizers,
                                utils: MLX::Utils, extension: MLX::Extension, nn_utils: MLX::NN::Utils,
-                               nn_distributed: MLX::NN, upsample: MLX::NN)
+                               nn_distributed: MLX::NN)
     class_names = {"array" => :Array, "custom_function" => :CustomFunction, "finfo" => :Finfo, "iinfo" => :Iinfo}
     api = run_reference("--inventory")
     assert_equal namespaces.keys.map(&:to_s).sort, api.keys.sort
@@ -40,14 +40,17 @@ class PythonParityTest < Minitest::Test
       y = M.array([0.5, -1.25])
       ints = M.array([[3, 1], [3, 2]])
       %i[abs sign negative positive square sqrt rsqrt reciprocal logical_not exp expm1 erf erfinv sin cos tan
-         arcsin arccos arctan sinh cosh tanh arcsinh arctanh degrees radians log log2 log10 log1p
+         arcsin arccos arctan sinh cosh tanh arcsinh arctanh asin acos atan asinh atanh
+         degrees radians log log2 log10 log1p
          sigmoid floor ceil trunc isnan isinf isfinite isposinf isneginf conj conjugate signbit real imag
          stop_gradient].each { |name| check(name, x) }
-      check(:arccosh, x + 1)
+      %i[arccosh acosh].each { |name| check(name, x + 1) }
       %i[add subtract multiply divide divmod floor_divide remainder equal not_equal less less_equal greater
-         greater_equal logical_and logical_or logical_xor logaddexp arctan2 power minimum maximum
+         greater_equal logical_and logical_or logical_xor logaddexp arctan2 atan2 power pow minimum maximum
          isclose array_equal allclose].each { |name| check(name, x, y) }
-      %i[bitwise_and bitwise_or bitwise_xor left_shift right_shift].each { |name| check(name, ints, 1) }
+      %i[bitwise_and bitwise_or bitwise_xor left_shift right_shift bitwise_left_shift bitwise_right_shift].each do |name|
+        check(name, ints, 1)
+      end
       check(:bitwise_invert, ints)
       %i[add multiply power divide].each { |name| check(name, x.astype(M.float16), 0.5) }
       %i[count_nonzero minmax sum prod mean max min any all argmin argmax logsumexp median].each do |name|
@@ -55,6 +58,7 @@ class PythonParityTest < Minitest::Test
       end
       %i[var std].each { |name| check(name, x, axis: [0, 1], correction: 1) }
       %i[cumsum cumprod].each { |name| check(name, ints, axis: 0, dtype: M.int64, inclusive: false) }
+      %i[cumulative_prod cumulative_sum].each { |name| check(name, ints, axis: 0) }
       %i[cummin cummax logcumsumexp].each { |name| check(name, x, axis: 1, reverse: true) }
       check(:softmax, x, axis: -1, precise: true)
       check(:round, y, decimals: 1)
@@ -69,8 +73,8 @@ class PythonParityTest < Minitest::Test
       i = M.array([2, 0])
       check(:arange, 0.25, 2.0, 0.25)
       check(:linspace, 0, 1, num: 4, endpoint: false)
-      %i[zeros ones].each { |name| check(name, [2, 3], dtype: M.float16) }
-      %i[zeros_like ones_like].each { |name| check(name, x, dtype: M.float32) }
+      %i[zeros ones empty].each { |name| check(name, [2, 3], dtype: M.float16) }
+      %i[zeros_like ones_like empty_like].each { |name| check(name, x, dtype: M.float32) }
       check(:full_like, x, 1.25, dtype: M.float16)
       check(:eye, 3, 4, k: 1)
       check(:tri, 3, 4, k: -1)
@@ -279,6 +283,9 @@ class PythonParityTest < Minitest::Test
       check_layer(:RoPE, x, dims: 4, partial_rotary_factor: 0.5)
       check_layer(:ALiBi, x.reshape(1, 2, 3, 4))
       check_layer(:SinusoidalPositionalEncoding, x[0, 0], dims: 4)
+      check(:upsample_nearest, image, [1.5, 1.25], namespace: :upsample)
+      check(:upsample_linear, image, [0.75, 1.5], antialias: true, namespace: :upsample)
+      check(:upsample_cubic, image, [1.25, 1.5], align_corners: true, namespace: :upsample)
       check_layer(:Upsample, image, scale_factor: 1.5)
       %w[linear cubic].each do |mode|
         check_layer(:Upsample, image, scale_factor: 1.5, mode: mode, align_corners: true)
