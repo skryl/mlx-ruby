@@ -1,6 +1,7 @@
 name: Build and Test
 
 on:
+  workflow_dispatch:
   pull_request:
     paths-ignore:
       - "**/*.md"
@@ -28,13 +29,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-24.04"]' || '["ubuntu-24.04","macos-15"]') }}
         ruby: ["3.4", "4.0"]
     runs-on: ${{ matrix.os }}
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+      OPENBLAS_NUM_THREADS: '1'
+      MLX_TEST_TIMEOUT: '120'
+      DOCS_TEST_CHILD_TIMEOUT: '90'
+      MLX_TEST_REQUIRE_PYTHON: '1'
     steps:
       - uses: actions/checkout@v6
         with:
-          submodules: true
+          submodules: recursive
+          persist-credentials: false
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: ${{ matrix.ruby }}
@@ -44,7 +52,7 @@ jobs:
           python-version: "3.12"
       - uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "22"
       - name: Verify submodule checkout
         run: |
           set -euo pipefail
@@ -63,6 +71,10 @@ jobs:
       - name: Install CMake
         run: python -m pip install "cmake>=3.25,<4"
 
+      - name: Check Metal toolchain
+        if: runner.os == 'macOS'
+        run: xcrun --find metal || xcodebuild -downloadComponent MetalToolchain
+
       - name: Build native extension
         run: |
           cd ext/mlx
@@ -71,11 +83,16 @@ jobs:
 
       - name: Install all test dependencies
         run: bundle exec rake deps
-      - name: Run Ruby test suite
+      - name: Run CPU suite
         env:
-          MLX_TEST_REQUIRE_PYTHON: "1"
           RUBYOPT: -W:deprecated -W:performance
-        run: bundle exec rake test:all
+        run: bundle exec rake 'test:all[cpu]'
+      - name: Run Metal suite
+        if: runner.os == 'macOS'
+        env:
+          MLX_REQUIRE_GPU: '1'
+          RUBYOPT: -W:deprecated -W:performance
+        run: bundle exec rake 'test:all[gpu]'
       - name: Show Ruby crash report (if present)
         if: always()
         run: |
