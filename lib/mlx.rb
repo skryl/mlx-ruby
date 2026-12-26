@@ -26,6 +26,7 @@ module MLX
       MLX::Native.loaded?
 end
 
+require_relative "mlx/arguments"
 require_relative "mlx/core"
 
 if MLX.native_available? &&

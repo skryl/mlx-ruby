@@ -52,11 +52,10 @@ module MLX
 
       def average_gradients(
         gradients,
-        positional_group = nil,
-        group: positional_group,
+        group: nil,
         all_reduce_size: 32 * 1024 * 1024,
-        communication_type: nil,
-        communication_stream: nil
+        communication_stream: nil,
+        communication_type: nil
       )
         group ||= MLX::Core.init
         world_size = group.size
@@ -142,33 +141,20 @@ module MLX
     end
 
     class << self
-      def clip_grad_norm_sharded(gradients, max_norm, group: nil)
-        Utils.clip_grad_norm_sharded(gradients, max_norm, group: group)
+      def clip_grad_norm_sharded(...)
+        Utils.clip_grad_norm_sharded(...)
       end
 
-      def value_and_grad(model, fn)
-        Utils.value_and_grad(model, fn)
+      def value_and_grad(...)
+        Utils.value_and_grad(...)
       end
 
-      def checkpoint(module_obj, fn = nil, &block)
-        Utils.checkpoint(module_obj, fn, &block)
+      def checkpoint(...)
+        Utils.checkpoint(...)
       end
 
-      def average_gradients(
-        gradients,
-        positional_group = nil,
-        group: positional_group,
-        all_reduce_size: nil,
-        communication_type: nil,
-        communication_stream: nil
-      )
-        Utils.average_gradients(
-          gradients,
-          group,
-          all_reduce_size: all_reduce_size || (32 * 1024 * 1024),
-          communication_type: communication_type,
-          communication_stream: communication_stream
-        )
+      def average_gradients(...)
+        Utils.average_gradients(...)
       end
     end
   end

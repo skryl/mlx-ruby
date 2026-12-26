@@ -206,25 +206,7 @@ module MLX
       def self.inputs(keys, *methods, on: Core)
         return unless MLX.native_available?
 
-        methods.each do |name|
-          original = on.method(name)
-          owner = original.owner
-          owner.remove_method(name)
-          owner.define_method(name) do |*args, **kwargs, &block|
-            unless kwargs.empty?
-              keys.each_with_index do |key, i|
-                if i < args.size
-                  raise ArgumentError, "multiple values for #{key}" if key != :_ && kwargs.key?(key)
-                elsif key == :_
-                  raise ArgumentError, "#{name} expects positional argument #{i + 1}"
-                else
-                  args << kwargs.delete(key) { raise ArgumentError, "missing #{key} for #{name}" }
-                end
-              end
-            end
-            original.call(*args, **kwargs, &block)
-          end
-        end
+        Arguments.functions(on, *methods, inputs: keys)
       end
 
       inputs %i[a], :asarray, :isnan, :isinf, :isfinite, :isposinf, :isneginf, :conj, :conjugate,

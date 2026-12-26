@@ -11,7 +11,7 @@ module MLX
         end
       end
 
-      def step_decay(init, decay_rate, size = nil, step_size: size)
+      def step_decay(init, decay_rate, step_size:)
         raise ArgumentError, "step_size must be greater than 0" unless step_size && step_size >= 1
 
         lambda do |step|
@@ -23,7 +23,7 @@ module MLX
         end
       end
 
-      def cosine_decay(init, count = nil, final = 0.0, decay_steps: count, end_value: final)
+      def cosine_decay(init, decay_steps:, end_value: 0.0)
         raise ArgumentError, "decay_steps must be greater than 0" unless decay_steps && decay_steps >= 1
 
         lambda do |step|
@@ -61,7 +61,7 @@ module MLX
         end
       end
 
-      def linear_schedule(init, end_value, count = nil, steps: count)
+      def linear_schedule(init, end_value, steps:)
         raise ArgumentError, "steps must be greater than 0, but got #{steps}." unless steps && steps >= 1
 
         lambda do |step|

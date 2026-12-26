@@ -73,7 +73,7 @@ module MLX
     class QuantizedEmbedding < Module
       attr_reader :group_size, :bits, :mode, :num_embeddings, :dims
 
-      def initialize(num_embeddings, dims, group_size = nil, bits = nil, mode: "affine")
+      def initialize(num_embeddings, dims, group_size: nil, bits: nil, mode: "affine")
         super()
         @group_size, @bits = MLX::NN.__send__(:defaults_for_mode, mode, group_size, bits)
         @mode = mode
@@ -101,7 +101,7 @@ module MLX
         MLX::Core.quantized_matmul(x, weight, scales, biases, true, group_size, bits, mode)
       end
 
-      def self.from_embedding(embedding_layer, group_size = nil, bits = nil, mode: "affine")
+      def self.from_embedding(embedding_layer, group_size: nil, bits: nil, mode: "affine")
         num_embeddings, dims = embedding_layer.weight.shape
         out = new(num_embeddings, dims, group_size, bits, mode: mode)
         q_weight, q_scales, *q_biases = MLX::Core.quantize(embedding_layer.weight, group_size, bits, mode)
@@ -115,7 +115,7 @@ module MLX
     class QuantizedLinear < Module
       attr_reader :group_size, :bits, :mode
 
-      def initialize(input_dims, output_dims, bias = true, group_size = nil, bits = nil, mode: "affine")
+      def initialize(input_dims, output_dims, bias: true, group_size: nil, bits: nil, mode: "affine")
         super()
         @group_size, @bits = MLX::NN.__send__(:defaults_for_mode, mode, group_size, bits)
         @mode = mode
@@ -140,7 +140,7 @@ module MLX
         end
       end
 
-      def self.from_linear(linear_layer, group_size = nil, bits = nil, mode: "affine")
+      def self.from_linear(linear_layer, group_size: nil, bits: nil, mode: "affine")
         output_dims, input_dims = linear_layer.weight.shape
         out = new(input_dims, output_dims, false, group_size, bits, mode: mode)
         q_weight, q_scales, *q_biases = MLX::Core.quantize(linear_layer.weight, group_size, bits, mode)
@@ -155,7 +155,7 @@ module MLX
     class QQLinear < Module
       attr_reader :group_size, :bits, :mode
 
-      def initialize(input_dims, output_dims, group_size = nil, bits = nil, mode: "nvfp4")
+      def initialize(input_dims, output_dims, group_size: nil, bits: nil, mode: "nvfp4")
         super()
         @group_size, @bits = MLX::NN.__send__(:defaults_for_mode, mode, group_size, bits)
         @mode = mode
@@ -199,7 +199,7 @@ module MLX
         MLX::Core.qqmm(x, weight, q_scales, group_size, bits, mode)
       end
 
-      def self.from_linear(linear_layer, group_size = nil, bits = nil, mode: "nvfp4")
+      def self.from_linear(linear_layer, group_size: nil, bits: nil, mode: "nvfp4")
         if linear_layer.state.key?("bias")
           raise NotImplementedError, "QQLinear does not support bias yet."
         end
