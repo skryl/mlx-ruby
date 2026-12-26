@@ -75,6 +75,10 @@ module MLX
       end
     end
 
+    def self.adapt_instance_methods(klass, *names)
+      names.each { |name| adapt_instance_method(klass, name) }
+    end
+
     def self.adapt_instance_method(klass, name)
       original = klass.instance_method(name)
       binding = signature(original)

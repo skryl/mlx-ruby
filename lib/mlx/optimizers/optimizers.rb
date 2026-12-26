@@ -30,7 +30,7 @@ module MLX
         @initialized = true
       end
 
-      def init_single(_parameter, state)
+      def init_single(parameter, state)
         state
       end
 
@@ -48,7 +48,7 @@ module MLX
         apply_tree(gradients, parameters, buffer)
       end
 
-      def apply_single(gradient, parameter, _state = nil)
+      def apply_single(gradient, parameter, state = nil)
         if parameter.is_a?(MLX::Core::Array) && gradient.is_a?(MLX::Core::Array)
           MLX::Core.subtract(parameter, MLX::Core.multiply(gradient, learning_rate.astype(gradient.dtype)))
         else

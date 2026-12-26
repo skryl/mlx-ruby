@@ -71,6 +71,47 @@ class NNArgumentsTest < Minitest::Test
     assert_in_delta 0.5, O.exponential_decay(init: 1.0, decay_rate: 0.5).call(1), 1e-7
   end
 
+  def test_module_methods_and_filters
+    model = N::Linear.new(2, 1)
+    refute model.train(mode: false).training
+    assert N::Module.is_module(value: model)
+    assert model.valid_parameter_filter(module: model, key: "weight", value: model.weight)
+    model.freeze(false, "bias", true)
+    refute N::Module.trainable_parameter_filter(module: model, key: "bias", value: model.bias)
+    assert_equal ["weight"], model.filter_and_map(filter_fn: model.method(:trainable_parameter_filter)).keys
+    model.unfreeze(false, "bias", true)
+    model.update(parameters: {"bias" => M.array([0.0])})
+    model.apply(map_fn: ->(x) { x + 1 })
+    assert_equal [1], model.bias.to_a
+    model.set_dtype(dtype: M.float16)
+    assert_equal M.float16, model.weight.dtype
+    paths = []
+    model.apply_to_modules(apply_fn: ->(path, _) { paths << path })
+    assert_equal [""], paths
+    model.load_weights([["bias", M.array([3.0])]], false)
+    assert_equal [3], model.bias.to_a
+    assert_raises(ArgumentError) { model.train(true, mode: false) }
+  end
+
+  def test_optimizer_methods_accept_named_parameters
+    optimizer = O::SGD.new(0.25)
+    params = {"x" => M.array(2.0)}
+    grads = {"x" => M.array(4.0)}
+    optimizer.init(parameters: params)
+    updated = optimizer.apply_gradients(parameters: params, gradients: grads)
+    assert_equal 1.0, updated.fetch("x").item
+    state = {}
+    optimizer.init_single(parameter: params["x"], state: state)
+    result = optimizer.apply_single(gradient: grads["x"], parameter: params["x"], state: state)
+    assert_equal 1.0, result.item
+
+    model = N::Module.new
+    model.x = params.fetch("x")
+    optimizer.update(model: model, gradients: grads)
+    assert_equal 1.0, model.x.item
+    assert_raises(ArgumentError) { optimizer.init(params, parameters: params) }
+  end
+
   def test_ruby_subclass_signatures_are_unchanged
     layer = Class.new(N::Linear) do
       attr_reader :settings

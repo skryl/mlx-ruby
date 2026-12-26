@@ -8,7 +8,9 @@ require_relative "nn/layers"
 
 module MLX
   module NN
-    Arguments.constructors(self, Module, methods: %i[call as_linear to_quantized])
+    Arguments.adapt_instance_methods(Module, :load_weights, :save_weights, :filter_and_map, :update, :apply,
+                                    :update_modules, :apply_to_modules, :freeze, :unfreeze, :train, :set_dtype)
+    Arguments.constructors(self, Module, methods: %i[call as_linear to_quantized train])
     Arguments.functions(self)
     Arguments.functions(Init)
     Arguments.functions(Losses)

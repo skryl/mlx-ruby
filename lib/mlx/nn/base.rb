@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "set"
+require_relative "../arguments"
 
 module MLX
   module NN
@@ -25,19 +26,21 @@ module MLX
           value.is_a?(Module)
         end
 
-        def valid_child_filter(_module, _key, value)
+        def valid_child_filter(module_obj, key, value)
           is_module(value) || value.is_a?(Hash) || value.is_a?(Array)
         end
 
-        def valid_parameter_filter(mod, key, value)
-          (valid_child_filter(mod, key, value) || value.is_a?(MLX::Core::Array)) &&
+        def valid_parameter_filter(module_obj, key, value)
+          (valid_child_filter(module_obj, key, value) || value.is_a?(MLX::Core::Array)) &&
             !key.to_s.start_with?("_")
         end
 
-        def trainable_parameter_filter(mod, key, value)
-          valid_parameter_filter(mod, key, value) && !mod.__send__(:no_grad).include?(key.to_s)
+        def trainable_parameter_filter(module_obj, key, value)
+          valid_parameter_filter(module_obj, key, value) && !module_obj.__send__(:no_grad).include?(key.to_s)
         end
       end
+      Arguments.adapt_instance_methods(Filters, :is_module, :valid_child_filter, :valid_parameter_filter,
+                                       :trainable_parameter_filter)
       include Filters
       extend Filters
       private_constant :Filters
@@ -211,8 +214,8 @@ module MLX
         self
       end
 
-      def apply(fn = nil, filter_fn: nil, &block)
-        callback = fn || block
+      def apply(map_fn = nil, filter_fn: nil, &block)
+        callback = map_fn || block
         if callback
           update(filter_and_map(filter_fn || method(:valid_parameter_filter), callback))
         end
@@ -224,8 +227,8 @@ module MLX
         self
       end
 
-      def apply_to_modules(fn = nil, &block)
-        callback = fn || block
+      def apply_to_modules(apply_fn = nil, &block)
+        callback = apply_fn || block
         return self unless callback
 
         module_stack = [["", self]]
