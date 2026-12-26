@@ -199,6 +199,101 @@ module MLX
       distribution :categorical, 1, axis: -1, shape: nil, key: nil
       distribution :permutation, 1, axis: 0, key: nil
       distribution :multivariate_normal, 2, shape: [], dtype: nil, key: nil
+
+      # Python allows some required arguments to be named. Resolve these
+      # before dispatching optional arguments to the Ruby or native method.
+      # A leading :_ marks a parameter that is positional-only upstream.
+      def self.inputs(keys, *methods, on: Core)
+        return unless MLX.native_available?
+
+        methods.each do |name|
+          original = on.method(name)
+          owner = original.owner
+          owner.remove_method(name)
+          owner.define_method(name) do |*args, **kwargs, &block|
+            unless kwargs.empty?
+              keys.each_with_index do |key, i|
+                if i < args.size
+                  raise ArgumentError, "multiple values for #{key}" if key != :_ && kwargs.key?(key)
+                elsif key == :_
+                  raise ArgumentError, "#{name} expects positional argument #{i + 1}"
+                else
+                  args << kwargs.delete(key) { raise ArgumentError, "missing #{key} for #{name}" }
+                end
+              end
+            end
+            original.call(*args, **kwargs, &block)
+          end
+        end
+      end
+
+      inputs %i[a], :asarray, :isnan, :isinf, :isfinite, :isposinf, :isneginf, :conj, :conjugate,
+             :bitwise_invert, :nan_to_num, :diagonal, :hadamard_transform, :slice, :view, :pad
+      inputs %i[a b], :add, :subtract, :multiply, :divide, :divmod, :floor_divide, :remainder,
+             :equal, :not_equal, :less, :less_equal, :greater, :greater_equal, :array_equal, :kron,
+             :bitwise_and, :bitwise_or, :bitwise_xor, :left_shift, :right_shift
+      inputs %i[a update], :slice_update
+      inputs %i[shape], :zeros, :ones
+      inputs %i[shape vals], :full
+      inputs %i[a vals], :full_like
+      inputs %i[n], :eye, :tri, :identity, :fftfreq, :rfftfreq
+      inputs %i[M], :bartlett, :blackman, :hamming, :hanning
+      inputs %i[start stop], :linspace
+      inputs %i[x], :tril, :triu, :from_fp8, :to_fp8
+      inputs %i[_ indices], :take, :take_along_axis
+      inputs %i[_ indices values], :put_along_axis
+      inputs %i[_ shape], :broadcast_to
+      inputs %i[_ axis shape], :unflatten
+      inputs %i[arrays], :concat, :concatenate, :stack
+      inputs %i[array], :repeat
+      inputs %i[_ _ scales], :quantized_matmul, :gather_qmm
+      inputs %i[_ scales], :dequantize
+      inputs %i[_ _ segments], :segmented_mm
+      inputs %i[x w], :qqmm
+      inputs %i[arg1 arg2], :issubdtype
+      inputs %i[dtype kind], :isdtype
+      inputs %i[from_ to], :can_cast
+      inputs %i[subscripts], :einsum, :einsum_path
+      inputs %i[inputs dependencies], :depends
+      inputs %i[fun], :grad, :value_and_grad, :checkpoint, :compile, :vmap
+      inputs %i[fun primals tangents], :jvp
+      inputs %i[fun primals cotangents], :vjp
+      inputs %i[file], :savez, :savez_compressed, :import_function, :export_to_dot
+      inputs %i[file arr], :save
+      inputs %i[file arrays], :save_safetensors, :save_gguf
+      inputs %i[file_or_callback fun], :export_function
+      inputs %i[file fun], :exporter
+      inputs %i[device], :set_default_device, :default_stream, :new_stream, :new_thread_local_stream,
+             :new_thread_unsafe_stream, :is_available
+      inputs %i[device_type], :device_count
+      inputs %i[stream], :set_default_stream
+      inputs %i[s], :stream
+      inputs %i[limit], :set_memory_limit, :set_cache_limit, :set_wired_limit
+      inputs %i[path], :metal_start_capture
+      inputs %i[name], :get, on: Config
+      inputs %i[name value], :update, on: Config
+
+      inputs %i[a], :fft, :ifft, :fft2, :ifft2, :fftn, :ifftn, :rfft, :irfft, :rfft2, :irfft2,
+             :rfftn, :irfftn, :hfft, :ihfft, :fftshift, :ifftshift, :qr, :inv, :pinv, :eig,
+             :eigvals, :eigh, :eigvalsh, :lu, :lu_factor, :cholesky, :cholesky_inv, :tri_inv,
+             :det, :slogdet, :svd
+      inputs %i[x], :stft, :layer_norm, :rms_norm, :all_sum, :all_max, :all_min, :all_gather, :sum_scatter
+      inputs %i[stft_matrix], :istft
+      inputs %i[a b], :cross, :solve, :solve_triangular
+      inputs %i[a dims], :rope
+      inputs %i[logits targets], :cross_entropy
+      inputs %i[q k v], :scaled_dot_product_attention
+      inputs %i[q k v gamma beta], :gated_delta_update
+      inputs %i[x dst], :send
+      inputs %i[x src], :recv_like
+      inputs %i[shape dtype src], :recv
+      inputs %i[seed], :seed, :key
+      inputs %i[key], :split, on: Random
+      inputs %i[low high], :randint
+      inputs %i[lower upper], :truncated_normal
+      inputs %i[logits], :categorical
+      inputs %i[mean cov], :multivariate_normal
+      inputs %i[x], :permutation
     end
   end
 end

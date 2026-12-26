@@ -112,14 +112,29 @@ module MLX
       operation :device_info, 0, d: nil
       operation :exporter, 2, shapeless: false, metadata: nil
 
-      def arange(*args, step: nil, dtype: nil, stream: nil)
+      UNSET = Object.new.freeze
+      private_constant :UNSET
+
+      def arange(*args, start: UNSET, stop: UNSET, step: nil, dtype: nil, stream: nil)
         if args.last.is_a?(Dtype) || args.last.is_a?(String) || args.last.is_a?(Symbol)
           dtype = resolve_array_dtype(args.pop, dtype)
+        end
+        unless start.equal?(UNSET)
+          raise ArgumentError, "multiple values for start" unless args.empty?
+          raise ArgumentError, "missing stop for arange" if stop.equal?(UNSET)
+
+          args << start
+        end
+        unless stop.equal?(UNSET)
+          raise ArgumentError, "multiple values for stop" if args.length > 1
+
+          args << stop
         end
         raise ArgumentError, "arange expects stop or start, stop, [step]" unless args.length.between?(1, 3)
         raise ArgumentError, "multiple values for step" if step && args.length == 3
 
-        first, last, stride = args.length == 1 ? [0, args.first] : args
+        first, last, stride = args
+        first, last = 0, first if last.nil?
         stride ||= step || 1
         dtype ||= [first, last, stride].all?(Integer) ? int32 : float32
         return self.stream(stream) { super(first, last, stride, dtype) } if stream
@@ -211,7 +226,14 @@ module MLX
         end
       end
 
-      def linspace(start, stop, count = 50, type = nil, num: count, dtype: type, endpoint: true, stream: nil)
+      def linspace(start, stop, count = 50, include_stop = nil, type = nil, target = nil,
+                   num: count, dtype: type, endpoint: true, stream: target)
+        # The original Ruby signature allowed dtype in the fourth position.
+        if include_stop == true || include_stop == false
+          endpoint = include_stop
+        elsif !include_stop.nil?
+          dtype = resolve_array_dtype(include_stop, dtype)
+        end
         if num.is_a?(Dtype) || num.is_a?(Symbol) || num.is_a?(String)
           dtype = num
           num = 50
