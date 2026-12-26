@@ -1,0 +1,77 @@
+# frozen_string_literal: true
+
+require_relative "../support/test_helper"
+require_relative "../../lib/mlx"
+
+class ArrayProtocolTest < Minitest::Test
+  M = MLX::Core
+
+  def setup
+    TestSupport.build_native_extension!
+    @x = M::Array.new([1, 2, 3], dtype: M.int32)
+  end
+
+  def test_scalar_promotion_and_operators
+    assert_equal [0.5, 1.0, 1.5], (0.5 * @x).to_a
+    assert_equal M.float16, (1.5 + M.ones(2, M.float16)).dtype
+    assert_equal [1, 4, 9], (@x**2).to_a
+    assert_equal [2, 4, 8], (2**@x).to_a
+    assert_equal [1, 0, 1], (@x % 2).to_a
+    assert_equal [1, 0, 1], (@x & 1).to_a
+    assert_equal [3, 2, 3], (@x | 2).to_a
+    assert_equal [0, 3, 2], (@x ^ 1).to_a
+    assert_equal [2, 4, 6], (@x << 1).to_a
+    assert_equal [0, 1, 1], (@x >> 1).to_a
+    assert_equal [-2, -3, -4], (~@x).to_a
+  end
+
+  def test_scalar_conversion_and_iteration
+    refute M.array(0).__bool__
+    refute M.array(false).__bool__
+    assert M.array(-1).__bool__
+    assert_equal 2.0, Float(@x[1])
+    assert_equal 3, @x.length
+    assert_equal [1, 2, 3], @x.each.map(&:item)
+    assert_raises(ArgumentError) { @x.__bool__ }
+    assert_raises(TypeError) { M.array(1).length }
+  end
+
+  def test_copy_and_conversion
+    dup = @x.dup
+    assert_equal @x.to_a, dup.to_a
+    dup[0] = 10
+    assert_equal [1, 2, 3], @x.to_a
+    assert_equal [10, 2, 3], dup.to_a
+    assert_same @x, @x.__array__(copy: false)
+    refute_same @x, @x.__array__(copy: true)
+    assert_equal M.float32, @x.__array__(dtype: M.float32).dtype
+    assert_raises(ArgumentError) { @x.__array__(M.float32, copy: false) }
+
+    source = Object.new
+    array = @x
+    source.define_singleton_method(:__mlx_array__) { array }
+    assert_equal array.to_a, M.array(M::ArrayLike.new(source)).to_a
+    assert_equal array.to_a, M.array(source).to_a
+  end
+
+  def test_dlpack_options_and_import
+    capsule = @x.__dlpack__(stream: 0, max_version: [1, 0], dl_device: [1, 0], copy: true)
+    assert_equal [1, 0], capsule.device
+    assert_equal 0, capsule.stream
+    refute_same @x, M.from_dlpack(capsule)
+    assert_equal @x.to_a, M.array(capsule).to_a
+    producer = Object.new
+    producer.define_singleton_method(:__dlpack__) { capsule }
+    assert_equal @x.to_a, M.array(producer).to_a
+    assert_same capsule.array, M.asarray(producer, copy: false)
+    assert_raises(ArgumentError) { @x.__dlpack__(dl_device: [2, 0]) }
+  end
+
+  def test_dynamic_slicing
+    start = M.array([1])
+    assert_equal [2, 3], M.slice(@x, start_indices: start, axes: [0], slice_size: [2]).to_a
+    result = M.slice_update(@x, M.array([8]), start_indices: start, axes: [0], stream: M.cpu)
+    assert_equal [1, 8, 3], result.to_a
+    assert_equal [1, 3], M.slice(@x, [0], [3], [2]).to_a
+  end
+end

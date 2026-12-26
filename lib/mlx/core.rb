@@ -91,18 +91,19 @@ module MLX
       attr_reader :object
 
       def initialize(object)
-        unless object.respond_to?(:__mlx__array__)
-          raise TypeError, "ArrayLike requires an object that responds to __mlx__array__"
-        end
+        @accessor = %i[__mlx_array__ __mlx__array__].find { |name| object.respond_to?(name) }
+        raise TypeError, "ArrayLike requires an object with an MLX array accessor" unless @accessor
+
         @object = object
       end
 
       def to_a
-        out = @object.__mlx__array__
-        raise TypeError, "__mlx__array__ must return MLX::Core::Array" unless out.is_a?(MLX::Core::Array)
+        out = @object.public_send(@accessor)
+        raise TypeError, "#{@accessor} must return MLX::Core::Array" unless out.is_a?(MLX::Core::Array)
 
         out
       end
+      alias __mlx_array__ to_a
     end
 
     class ArrayIterator
@@ -128,6 +129,7 @@ module MLX
 
     class DLPackCapsule
       attr_reader :array, :dtype, :shape, :device, :stream
+      alias __mlx_array__ array
 
       def initialize(array, device:, stream: nil)
         unless array.is_a?(MLX::Core::Array)
@@ -162,7 +164,9 @@ module MLX
       end
 
       def call(*args, **kwargs, &block)
-        @fun.call(*args, **kwargs, &block)
+        return @fun.call(*args, **kwargs, &block) unless @vjp || @jvp || @vmap
+
+        Trace.new(self, @fun).apply(args, kwargs)
       end
 
       def vjp(fun = nil, &block)
@@ -198,10 +202,10 @@ module MLX
         !@vmap.nil?
       end
 
-      def call_custom_vjp(primals, cotangents, outputs)
+      def call_custom_vjp(primals, cotangents, outputs, **kwargs)
         raise ArgumentError, "custom vjp is not defined" unless custom_vjp?
 
-        @vjp.call(primals, cotangents, outputs)
+        @vjp.call(primals, cotangents, outputs, **kwargs)
       end
 
       def call_custom_jvp(primals, tangents)
@@ -215,6 +219,88 @@ module MLX
 
         @vmap.call(inputs, axes)
       end
+
+      # One trace per invocation keeps nested and concurrent transforms from
+      # sharing the input/output trees. The native primitive sees flat arrays.
+      class Trace
+        def initialize(function, forward)
+          @function = function
+          @forward = forward
+        end
+
+        def apply(args, kwargs)
+          inputs = []
+          @inputs = Core.__send__(:flatten_tree_spec, [args, kwargs], inputs, false)
+          callbacks = [
+            method(:forward),
+            @function.custom_vjp? ? method(:vjp) : nil,
+            @function.custom_jvp? ? method(:jvp) : nil,
+            @function.custom_vmap? ? method(:vmap) : nil
+          ]
+          outputs = MLX::Native.custom_apply(inputs, callbacks)
+          rebuild(@outputs, outputs)
+        end
+
+        private
+
+        def forward(primals)
+          args, kwargs = rebuild(@inputs, primals)
+          outputs = []
+          @outputs = Core.__send__(:flatten_tree_spec, @forward.call(*args, **kwargs), outputs, false)
+          @output_count = outputs.size
+          outputs
+        end
+
+        def vjp(primals, cotangents, outputs)
+          args, kwargs = rebuild(@inputs, primals)
+          cotangent = rebuild(@outputs, cotangents)
+          # Preserve the Ruby convention of passing a list for one cotangent.
+          cotangent = [cotangent] if cotangent.is_a?(Array)
+          result = @function.call_custom_vjp(args, cotangent, rebuild(@outputs, outputs), **kwargs)
+          flatten(result)
+        end
+
+        def jvp(primals, tangents, argnums)
+          args, kwargs = rebuild(@inputs, primals)
+          raise ArgumentError, "custom jvp requires positional arguments" unless kwargs.empty?
+
+          partials = ::Array.new(primals.size)
+          argnums.zip(tangents).each { |i, tangent| partials[i] = tangent }
+          tangent_args, = rebuild(@inputs, partials)
+          flatten_outputs(@function.call_custom_jvp(args, tangent_args))
+        end
+
+        def vmap(primals, axes)
+          args, kwargs = rebuild(@inputs, primals)
+          raise ArgumentError, "custom vmap requires positional arguments" unless kwargs.empty?
+
+          axis_args, = rebuild(@inputs, axes)
+          result = @function.call_custom_vmap(args, axis_args)
+          unless result.is_a?(::Array) && result.size == 2
+            raise ArgumentError, "custom vmap must return [output, axes]"
+          end
+          output, output_axes = result
+          [flatten_outputs(output), Core.__send__(:vmap_axes, output, output_axes)]
+        end
+
+        def rebuild(spec, arrays)
+          Core.__send__(:inflate_tree_from_arrays, spec, arrays, 0).first
+        end
+
+        def flatten(value)
+          arrays = []
+          Core.__send__(:flatten_tree_spec, value, arrays, true)
+          arrays
+        end
+
+        def flatten_outputs(value)
+          arrays = flatten(value)
+          raise ArgumentError, "custom transform returned the wrong number of arrays" unless arrays.size == @output_count
+
+          arrays
+        end
+      end
+      private_constant :Trace
     end
 
     class StreamContext
@@ -361,9 +447,6 @@ module MLX
 
       def grad(fun, numbers = nil, names = nil, argnums: numbers, argnames: names)
         ensure_native!
-        if fun.is_a?(CustomFunction) && fun.custom_vjp?
-          return build_custom_vjp_grad_function(fun)
-        end
 
         argnums_v, argnames_v = normalize_diff_targets(argnums, argnames)
         build_grad_like_function(fun, argnums_v, argnames_v, false)
@@ -371,9 +454,6 @@ module MLX
 
       def value_and_grad(fun, numbers = nil, names = nil, argnums: numbers, argnames: names)
         ensure_native!
-        if fun.is_a?(CustomFunction) && fun.custom_vjp?
-          return build_custom_vjp_value_and_grad_function(fun)
-        end
 
         argnums_v, argnames_v = normalize_diff_targets(argnums, argnames)
         build_grad_like_function(fun, argnums_v, argnames_v, true)
@@ -460,26 +540,46 @@ module MLX
 
       def jvp(fun, primals, tangents)
         ensure_native!
-        if fun.is_a?(CustomFunction) && fun.custom_jvp?
-          return custom_jvp(fun, primals, tangents)
-        end
         native_jvp(fun, primals, tangents)
       end
 
       def vjp(fun, primals, cotangents)
         ensure_native!
-        if fun.is_a?(CustomFunction) && fun.custom_vjp?
-          return custom_vjp(fun, primals, cotangents)
-        end
         native_vjp(fun, primals, cotangents)
       end
 
       def vmap(fun, in_dims = nil, out_dims = nil, in_axes: in_dims, out_axes: out_dims)
         ensure_native!
-        if fun.is_a?(CustomFunction) && fun.custom_vmap?
-          return custom_vmap_callable(fun, in_axes, out_axes)
+        raise TypeError, "expected callable object" unless fun.respond_to?(:call)
+
+        lambda do |*args, **kwargs|
+          raise TypeError, "[vmap] keyword arguments are not supported" unless kwargs.empty?
+
+          inputs = []
+          input_spec = flatten_tree_spec(args, inputs, true)
+          axes = vmap_axes(args.length == 1 ? args.first : args, in_axes || 0)
+          raise ArgumentError, "[vmap] expected at least one mapped input" if axes.all?(&:negative?)
+
+          # The result's structure is only known after tracing. Ask MLX to
+          # put each batch dimension first and then place it on the requested
+          # axis using views. The user function is traced just once per call.
+          output_spec = nil
+          lifted = lambda do |*flat_args|
+            rebuilt, = inflate_tree_from_arrays(input_spec, flat_args, 0)
+            outputs = []
+            output_spec = flatten_tree_spec(fun.call(*rebuilt), outputs, true)
+            outputs
+          end
+          result = native_vmap(lifted, axes).call(*inputs)
+          arrays = normalize_array_sequence(result, "vmap output")
+          output, = inflate_tree_from_arrays(output_spec, arrays, 0)
+          targets = vmap_axes(output, out_axes || 0)
+          unless targets.all?(&:zero?)
+            arrays = arrays.zip(targets).map { |a, axis| axis.zero? ? a : moveaxis(a, 0, axis) }
+            output, = inflate_tree_from_arrays(output_spec, arrays, 0)
+          end
+          output
         end
-        native_vmap(fun, in_axes, out_axes)
       end
 
       def custom_function(fun = nil, &block)
@@ -818,30 +918,6 @@ module MLX
         end
       end
 
-      def build_custom_vjp_grad_function(fun)
-        lambda do |*args, **kwargs|
-          unless kwargs.empty?
-            raise ArgumentError, "custom-function grad currently supports positional arguments only"
-          end
-          outputs = normalize_array_output(fun.call(*args), "custom_function output")
-          cotangents = outputs.map { |out| MLX::Core.ones_like(out) }
-          output_arg = outputs.length == 1 ? outputs[0] : outputs
-          grads = normalize_array_output(
-            fun.call_custom_vjp(args, cotangents, output_arg),
-            "custom_function vjp output"
-          )
-          grads.length == 1 ? grads[0] : grads
-        end
-      end
-
-      def build_custom_vjp_value_and_grad_function(fun)
-        grad_fn = build_custom_vjp_grad_function(fun)
-        lambda do |*args, **kwargs|
-          value = fun.call(*args, **kwargs)
-          [value, grad_fn.call(*args, **kwargs)]
-        end
-      end
-
       def extract_loss(output)
         return output if output.is_a?(MLX::Core::Array)
 
@@ -955,47 +1031,34 @@ module MLX
         nil
       end
 
-      def custom_jvp(fun, primals, tangents)
-        primals_list = normalize_array_output(primals, "primals")
-        tangents_list = normalize_array_output(tangents, "tangents")
-        outputs = normalize_array_output(fun.call(*primals_list), "custom_function output")
-        jvps = normalize_array_output(
-          fun.call_custom_jvp(primals_list, tangents_list),
-          "custom_function jvp output"
-        )
-        [outputs, jvps]
-      end
-
-      def custom_vjp(fun, primals, cotangents)
-        primals_list = normalize_array_output(primals, "primals")
-        cotangents_list = normalize_array_output(cotangents, "cotangents")
-        outputs = normalize_array_output(fun.call(*primals_list), "custom_function output")
-        output_arg = outputs.length == 1 ? outputs[0] : outputs
-        vjps = normalize_array_output(
-          fun.call_custom_vjp(primals_list, cotangents_list, output_arg),
-          "custom_function vjp output"
-        )
-        [outputs, vjps]
-      end
-
-      def custom_vmap_callable(fun, in_axes, _out_axes)
-        lambda do |*args|
-          input_axes = if in_axes.nil?
-            ::Array.new(args.length, 0)
-          elsif in_axes.is_a?(::Integer)
-            ::Array.new(args.length, in_axes)
-          elsif in_axes.is_a?(::Array)
-            in_axes
-          else
-            raise TypeError, "in_axes must be Integer, Array, or nil"
+      # A scalar axis applies to every leaf of the corresponding subtree.
+      # MLX uses -1 for unmapped inputs, so normalize negative axes first.
+      def vmap_axes(tree, axes, flat = [])
+        subtree = axes.is_a?(::Array) || axes.is_a?(::Hash)
+        case tree
+        when ::Array
+          if subtree && (!axes.is_a?(::Array) || axes.size != tree.size)
+            raise ArgumentError, "[vmap] axes must match the array structure"
           end
-          out = fun.call_custom_vmap(args, input_axes)
-          if out.is_a?(::Array) && out.length == 2
-            out[0]
-          else
-            out
+          tree.each_with_index { |child, i| vmap_axes(child, subtree ? axes[i] : axes, flat) }
+        when ::Hash
+          if subtree && (!axes.is_a?(::Hash) || tree.size != axes.size || (tree.keys - axes.keys).any?)
+            raise ArgumentError, "[vmap] axes must match the hash structure"
           end
+          tree.each { |k, child| vmap_axes(child, subtree ? axes.fetch(k) : axes, flat) }
+        when Array
+          axis = axes.is_a?(::Array) && axes.size == 1 ? axes.first : axes
+          if axis.nil?
+            flat << -1
+          elsif axis.is_a?(Integer) && axis.between?(-tree.ndim, tree.ndim - 1)
+            flat << (axis.negative? ? tree.ndim + axis : axis)
+          else
+            raise ArgumentError, "[vmap] invalid vectorization axis #{axis.inspect} for shape #{tree.shape}"
+          end
+        else
+          raise TypeError, "[vmap] expected a tree of MLX arrays"
         end
+        flat
       end
 
       # Store locations instead of copies so externally held nested state (for
@@ -1228,7 +1291,15 @@ module MLX
       end
 
       def __len__
-        shape.first || 0
+        shape.first || raise(TypeError, "scalar arrays have no length")
+      end
+      alias length __len__
+
+      def each
+        return enum_for(__method__) { length } unless block_given?
+
+        length.times { |index| yield self[index] }
+        self
       end
 
       def __iter__
@@ -1251,7 +1322,8 @@ module MLX
       def __bool__
         raise ArgumentError, "The truth value of an array with more than one element is ambiguous" if size != 1
 
-        !!item
+        value = item
+        value.is_a?(Numeric) ? !value.zero? : !!value
       end
 
       def __int__
@@ -1444,11 +1516,22 @@ module MLX
         MLX::Core.floor_divide(other, self)
       end
 
+      alias ** __pow__
+      alias % __mod__
+      alias & __and__
+      alias | __or__
+      alias ^ __xor__
+      alias ~ __invert__
+      alias << __lshift__
+      alias >> __rshift__
+      alias to_i __int__
+      alias to_f __float__
+
       def coerce(other)
         if other.is_a?(MLX::Core::Array)
           [other, self]
         elsif other.is_a?(::Numeric)
-          [MLX::Core.array(other, dtype), self]
+          [Core.array(other, Core.result_type(dtype, other)), self]
         else
           raise TypeError, "#{other.class} can't be coerced into MLX::Core::Array"
         end
@@ -1492,25 +1575,24 @@ module MLX
         to_a.to_s
       end
 
-      def __dlpack__(stream = nil)
+      def __dlpack__(queue = nil, stream: queue, max_version: nil, dl_device: nil, copy: nil)
         unless stream.nil? || stream.is_a?(::Integer)
           raise ArgumentError, "__dlpack__ stream must be nil or Integer"
         end
+        device = dl_device || __dlpack_device
+        unless device.is_a?(::Array) && device.size == 2 && device.all?(Integer)
+          raise ArgumentError, "dl_device must be a pair of integers"
+        end
+        unless device[0] == 1 || (device[0] == 8 && Core.metal_is_available)
+          raise ArgumentError, "cannot export to the requested DLPack device"
+        end
 
-        MLX::Core::DLPackCapsule.new(self, device: __dlpack_device, stream: stream)
+        DLPackCapsule.new(copy ? Core.copy(self) : self, device: device, stream: stream)
       end
 
       def __dlpack_device
-        device = MLX::Core.default_device
-        type_id = case device.type
-        when :cpu
-          1
-        when :gpu
-          MLX::Core.metal_is_available ? 8 : 13
-        else
-          device.type
-        end
-        [type_id, device.index]
+        # MLX exports CPU or Metal buffers, regardless of the active stream.
+        [Core.metal_is_available ? 8 : 1, 0]
       end
 
       alias __dlpack_device__ __dlpack_device

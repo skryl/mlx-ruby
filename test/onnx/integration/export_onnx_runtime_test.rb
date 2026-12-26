@@ -89,6 +89,20 @@ class Phase287ExportOnnxRuntimeParityTest < Minitest::Test
     assert_nested_close [[2.0], [-1.0]], run_exported_onnx(payload, { input => x.to_a }).first
   end
 
+  def test_narrow_min_max_preserve_integer_values
+    mx = MLX::Core
+    x = mx.array([-129.0, 33.0, 132.0])
+    fun = lambda do |values|
+      a = values.astype(mx.int16)
+      clipped = mx.maximum(mx.minimum(a, mx.array(128, mx.int16)), mx.array(-128, mx.int16))
+      clipped.astype(mx.float32)
+    end
+    payload = JSON.parse(MLX::ONNX.export_graph_ir_json(fun, x))
+    input = payload.fetch("inputs").first.fetch("name")
+
+    assert_nested_close [-128, 33, 128], run_exported_onnx(payload, { input => x.to_a }).first
+  end
+
   private
 
   def python_module_available?(name)

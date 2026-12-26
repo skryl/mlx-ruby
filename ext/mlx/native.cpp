@@ -9,6 +9,7 @@
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -740,6 +741,11 @@ static mx::array array_from_ruby(VALUE value, const std::optional<mx::Dtype>& dt
           rb_raise(rb_eTypeError, "array accessor must return an MLX array");
         return array_from_ruby(array, dtype);
       }
+    }
+    if (rb_respond_to(value, cached_intern_id("__dlpack__"))) {
+      VALUE array =
+          rb_funcall(mCore, cached_intern_id("from_dlpack"), 1, value);
+      return array_from_ruby(array, dtype);
     }
   }
   return scalar_array_from_ruby(value, dtype);
@@ -2123,7 +2129,17 @@ static VALUE array_initialize(int argc, VALUE* argv, VALUE self) {
   try {
     VALUE value;
     VALUE dtype;
-    rb_scan_args(argc, argv, "11", &value, &dtype);
+    VALUE kwargs;
+    rb_scan_args(argc, argv, "11:", &value, &dtype, &kwargs);
+    if (!NIL_P(kwargs)) {
+      ID key = cached_intern_id("dtype");
+      VALUE keyword_type;
+      if (rb_get_kwargs(kwargs, &key, 0, 1, &keyword_type)) {
+        if (!NIL_P(dtype))
+          rb_raise(rb_eArgError, "multiple values for dtype");
+        dtype = keyword_type;
+      }
+    }
 
     ArrayWrapper* wrapper = nullptr;
     TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
@@ -7807,6 +7823,119 @@ static VALUE with_mlx_errors(F&& fn) {
   }
 }
 
+// Custom transforms may survive the Ruby call that produced their graph.
+// A primitive can be freed on an MLX worker, where the Ruby GC API cannot
+// be used. Only keep weak references here. Ruby marks live callbacks and
+// prunes expired entries under the GVL at collection time.
+using TransformRoots = std::vector<std::weak_ptr<VALUE>>;
+static TransformRoots transform_roots;
+
+static void mark_transform_callbacks(void* ptr) {
+  auto& roots = *static_cast<TransformRoots*>(ptr);
+  std::erase_if(roots, [](const auto& weak) {
+    if (auto callbacks = weak.lock()) {
+      rb_gc_mark(*callbacks);
+      return false;
+    }
+    return true;
+  });
+}
+
+static const rb_data_type_t transform_roots_type = {
+    "MLX::Core::TransformRoots",
+    {mark_transform_callbacks, nullptr, nullptr, nullptr, nullptr},
+    nullptr,
+    nullptr,
+    0,
+};
+
+static VALUE ruby_axis_list(const std::vector<int>& axes) {
+  VALUE list = rb_ary_new_capa(axes.size());
+  for (int axis : axes)
+    rb_ary_push(list, axis < 0 ? Qnil : INT2NUM(axis));
+  return list;
+}
+
+static VALUE native_custom_apply(VALUE, VALUE inputs, VALUE callbacks) {
+  return with_mlx_errors([&]() -> VALUE {
+    Check_Type(callbacks, T_ARRAY);
+    if (RARRAY_LEN(callbacks) != 4)
+      throw std::invalid_argument(
+          "expected forward, vjp, jvp and vmap callbacks");
+    using Arrays = std::vector<mx::array>;
+    using Axes = std::vector<int>;
+    auto values = array_vector_from_ruby(inputs);
+    auto refs = std::make_shared<VALUE>(callbacks);
+    auto invoke = [refs](int index, VALUE args) {
+      return call_ruby(rb_ary_entry(*refs, index), args);
+    };
+    auto forward = [invoke](const Arrays& args) {
+      auto result =
+          invoke(0, rb_ary_new_from_args(1, ruby_array_of_arrays(args)));
+      return array_vector_from_ruby(result);
+    };
+
+    if (std::none_of(values.begin(), values.end(), [](const auto& a) {
+          return a.is_tracer();
+        })) {
+      return ruby_array_of_arrays(forward(values));
+    }
+
+    transform_roots.emplace_back(refs);
+    std::optional<
+        std::function<Arrays(const Arrays&, const Arrays&, const Arrays&)>>
+        vjp;
+    std::optional<
+        std::function<Arrays(const Arrays&, const Arrays&, const Axes&)>>
+        jvp;
+    std::optional<
+        std::function<std::pair<Arrays, Axes>(const Arrays&, const Axes&)>>
+        vmap;
+    if (!NIL_P(rb_ary_entry(callbacks, 1))) {
+      vjp = [invoke](
+                const Arrays& primals,
+                const Arrays& cotangents,
+                const Arrays& outputs) {
+        VALUE args = rb_ary_new();
+        rb_ary_push(args, ruby_array_of_arrays(primals));
+        rb_ary_push(args, ruby_array_of_arrays(cotangents));
+        rb_ary_push(args, ruby_array_of_arrays(outputs));
+        auto result = array_vector_from_ruby(invoke(1, args));
+        if (result.size() != primals.size())
+          throw std::invalid_argument(
+              "custom vjp must return one gradient per input array");
+        return result;
+      };
+    }
+    if (!NIL_P(rb_ary_entry(callbacks, 2))) {
+      jvp = [invoke](
+                const Arrays& primals,
+                const Arrays& tangents,
+                const Axes& argnums) {
+        VALUE args = rb_ary_new();
+        rb_ary_push(args, ruby_array_of_arrays(primals));
+        rb_ary_push(args, ruby_array_of_arrays(tangents));
+        rb_ary_push(args, ruby_axis_list(argnums));
+        return array_vector_from_ruby(invoke(2, args));
+      };
+    }
+    if (!NIL_P(rb_ary_entry(callbacks, 3))) {
+      vmap = [invoke](const Arrays& primals, const Axes& axes) {
+        VALUE args = rb_ary_new();
+        rb_ary_push(args, ruby_array_of_arrays(primals));
+        rb_ary_push(args, ruby_axis_list(axes));
+        VALUE result = invoke(3, args);
+        Check_Type(result, T_ARRAY);
+        return std::make_pair(
+            array_vector_from_ruby(rb_ary_entry(result, 0)),
+            int_vector_from_ruby(rb_ary_entry(result, 1)));
+      };
+    }
+    auto fun = mx::custom_function(forward, vjp, jvp, vmap);
+    return ruby_array_of_arrays(fun(values));
+  });
+}
+
 static VALUE
 core_fft(VALUE, VALUE input, VALUE n, VALUE axis, VALUE norm, VALUE stream) {
   return with_mlx_errors([&]() -> VALUE {
@@ -8719,6 +8848,10 @@ extern "C" void Init_native(void) {
 
   mCore = rb_define_module_under(mMLX, "Core");
   init_onnx_native_bindings(mMLX);
+  rb_gc_register_mark_object(TypedData_Wrap_Struct(
+      rb_cObject, &transform_roots_type, &transform_roots));
+  rb_define_singleton_method(
+      mNative, "custom_apply", RUBY_METHOD_FUNC(native_custom_apply), 2);
   rb_define_singleton_method(mCore, "hfft", RUBY_METHOD_FUNC(core_hfft), 5);
   rb_define_singleton_method(mCore, "ihfft", RUBY_METHOD_FUNC(core_ihfft), 5);
   rb_define_singleton_method(

@@ -53,7 +53,39 @@
    if (op == "Arange") {
      return lower_onnx_arange_node(outputs, arguments, lowering);
    } else if (op == "RandomBits") {
-@@ -5658,6 +5675,8 @@
+@@ -4362,6 +4379,31 @@
+     const auto rhs_dtype = known_dtype_for(known_dtypes, inputs[1]);
+     const auto promoted_dtype = promote_binary_dtype(lhs_dtype, rhs_dtype);
+
++    // ONNX Runtime lacks CPU Min/Max kernels for narrow integers.
++    // int64 preserves every value of these types, including uint32.
++    if ((op == "Minimum" || op == "Maximum") &&
++        (promoted_dtype == "int8" || promoted_dtype == "uint8" ||
++         promoted_dtype == "int16" || promoted_dtype == "uint16" ||
++         promoted_dtype == "uint32")) {
++      auto [widened, nodes] = cast_inputs_to_dtype(
++          node_index, op, inputs, "int64", known_shapes, known_dtypes,
++          used_tensor_names);
++      const auto tmp = unique_aux_tensor_name(
++          used_tensor_names, node_index, "wide_extremum");
++      const auto name = "node_" + std::to_string(node_index) + "_" + op_type;
++      nodes.push_back(build_onnx_node_spec(
++          name, op_type, widened, {tmp}, attributes));
++      nodes.push_back(build_onnx_node_spec(
++          name + "_cast", "Cast", {tmp}, outputs,
++          OrderedJson::object({{"to", onnx_dtype_symbol(*promoted_dtype)}})));
++      const auto shape = infer_elementwise_output_shape(
++          known_shape_for(known_shapes, inputs[0]),
++          known_shape_for(known_shapes, inputs[1]));
++      assign_known_shape_if_present(known_shapes, outputs, shape);
++      assign_known_dtype_if_present(known_dtypes, outputs, promoted_dtype);
++      return nodes;
++    }
++
+     if (const auto lowered = maybe_lower_with_promoted_cast(
+             node_index,
+             op,
+@@ -5658,6 +5700,8 @@
      const auto arg_output =
          unique_aux_tensor_name(used_tensor_names, node_index, "argreduce");
 

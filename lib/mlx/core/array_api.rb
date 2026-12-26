@@ -44,10 +44,13 @@ module MLX
         Complex(item)
       end
 
-      def __array__(dtype = nil, copy: nil)
-        return astype(dtype) if dtype && dtype != self.dtype
+      def __array__(type = nil, dtype: type, copy: nil)
+        Core.asarray(self, dtype: dtype, copy: copy)
+      end
 
-        copy ? Core.copy(self) : self
+      def initialize_copy(source)
+        super
+        replace_array(source)
       end
     end
 
@@ -106,6 +109,7 @@ module MLX
 
       def asarray(value, type = nil, dtype: nil, copy: nil)
         type = resolve_array_dtype(type, dtype)
+        value = from_dlpack(value) if !value.is_a?(Array) && (value.respond_to?(:__dlpack__) || value.is_a?(DLPackCapsule))
         if value.is_a?(Array) && (!type || dtype_name_for_compare(type) == dtype_name_for_compare(value.dtype))
           return copy ? self.copy(value) : value
         end

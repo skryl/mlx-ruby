@@ -51,7 +51,7 @@ module MLX
         real imag to_fp8 add subtract multiply divide divmod floor_divide remainder equal not_equal less
         less_equal greater greater_equal matmul logical_and logical_or logaddexp arctan2 power kron minimum
         maximum inner outer bitwise_and bitwise_or bitwise_xor left_shift right_shift where einsum
-        segmented_mm broadcast_to tile unflatten slice slice_update
+        segmented_mm broadcast_to tile unflatten
       ].each do |name|
         next unless MLX.native_available?
 
@@ -77,6 +77,10 @@ module MLX
       scoped :moveaxis, 1, source: nil, destination: nil
       scoped :swapaxes, 1, axis1: nil, axis2: nil
       scoped :split, 1, indices_or_sections: nil, axis: 0
+      # The existing positional start/stop/strides form selects static slicing.
+      # An array of start indices selects MLX's dynamic slice overload.
+      scoped :slice, 1, start_indices: nil, axes: nil, slice_size: nil
+      scoped :slice_update, 2, start_indices: nil, axes: nil, strides: nil
       scoped :take, 2, axis: nil
       scoped :put_along_axis, 3, axis: nil
       scoped :pad, 1, pad_width: nil, mode: "constant", constant_values: 0
