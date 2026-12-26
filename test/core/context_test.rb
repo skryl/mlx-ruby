@@ -29,6 +29,11 @@ class ContextTest < Minitest::Test
   end
 
   def test_device_capabilities_and_explicit_stream
+    [M.cpu, M.gpu].each do |device|
+      assert_equal device, M::Device.new(device)
+      assert_equal M.device_count(device.type), M.device_count(device)
+      assert_equal M.is_available(device.type), M.is_available(device)
+    end
     stream = M.new_thread_unsafe_stream(device: M.cpu)
     assert_instance_of M::Stream, stream
     assert_equal 3, M.add(1, 2, stream: stream).item

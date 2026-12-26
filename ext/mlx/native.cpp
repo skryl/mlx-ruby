@@ -2033,7 +2033,7 @@ static VALUE device_initialize(int argc, VALUE* argv, VALUE self) {
   VALUE index;
   rb_scan_args(argc, argv, "11", &type, &index);
 
-  const auto device_type = device_type_from_value(type);
+  const auto device_type = device_from_object_or_type(type).type;
   const int device_index = NIL_P(index) ? 0 : NUM2INT(index);
 
   DeviceWrapper* wrapper = nullptr;
@@ -7081,7 +7081,7 @@ static VALUE core_is_available(VALUE, VALUE device_or_type) {
 
 static VALUE core_device_count(VALUE, VALUE type) {
   try {
-    return INT2NUM(mx::device_count(device_type_from_value(type)));
+    return INT2NUM(mx::device_count(device_from_object_or_type(type).type));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
