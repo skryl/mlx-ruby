@@ -10,6 +10,21 @@ class ExtensionTest < Minitest::Test
     [super, 90].max
   end
 
+  def test_mlx_command_reports_installed_version_and_cmake_directory
+    root = File.expand_path("../..", __dir__)
+    spec = Gem::Specification.load(File.join(root, "mlx.gemspec"))
+    assert_includes spec.executables, "mlx"
+    assert_includes spec.files, "bin/mlx"
+    command = [RbConfig.ruby, "-I#{root}/lib", File.join(root, "bin/mlx")]
+    output, error, status = Open3.capture3(*command, "--version", "--cmake-dir")
+    assert status.success?, error
+    assert_equal [MLX::Core.__version__, E.cmake_dir], output.lines(chomp: true)
+    assert File.file?(File.join(E.cmake_dir, "MLXConfig.cmake"))
+    _, error, status = Open3.capture3(*command, "--missing")
+    assert_equal 2, status.exitstatus
+    assert_includes error, "Usage: mlx"
+  end
+
   def test_cmake_builds_importable_extension_against_bundled_mlx
     Dir.mktmpdir("mlx-extension") do |dir|
       source = File.join(dir, "extension source")

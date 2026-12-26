@@ -17,6 +17,7 @@ Gem::Specification.new do |spec|
 
   spec.files = Dir.chdir(__dir__) do
     include_globs = [
+      "bin/mlx",
       "bin/mlx.*",
       "lib/*.rb",
       "lib/mlx/**/*",
@@ -42,7 +43,7 @@ Gem::Specification.new do |spec|
       .uniq
       .sort
   end
-  spec.executables = %w[mlx.launch mlx.distributed_config]
+  spec.executables = %w[mlx mlx.launch mlx.distributed_config]
   spec.require_paths = ["lib"]
   spec.extensions = ["ext/mlx/extconf.rb"]
   spec.add_development_dependency "rake"
