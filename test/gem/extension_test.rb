@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "stringio"
 require_relative "../support/test_helper"
 require File.join(RUBY_ROOT, "lib", "mlx")
 
@@ -28,44 +29,31 @@ class ExtensionTest < Minitest::Test
   def test_cmake_builds_importable_extension_against_bundled_mlx
     Dir.mktmpdir("mlx-extension") do |dir|
       source = File.join(dir, "extension source")
-      FileUtils.mkdir_p(source)
-      File.write(File.join(source, "CMakeLists.txt"), <<~'CMAKE')
-        cmake_minimum_required(VERSION 3.25)
-        project(mlx_probe LANGUAGES CXX)
-        find_package(MLX CONFIG REQUIRED)
-        add_library(mlx_probe MODULE probe.cpp)
-        set_target_properties(mlx_probe PROPERTIES PREFIX "" SUFFIX "${Ruby_EXTENSION_SUFFIX}" CXX_STANDARD 20)
-        target_include_directories(mlx_probe PRIVATE ${Ruby_INCLUDE_DIRS})
-        target_link_libraries(mlx_probe PRIVATE mlx)
-        if(APPLE)
-          target_link_options(mlx_probe PRIVATE -undefined dynamic_lookup)
-        endif()
-      CMAKE
-      File.write(File.join(source, "probe.cpp"), <<~'CPP')
-        #include <ruby.h>
-        #include <mlx/version.h>
-
-        static VALUE mlx_version(VALUE) {
-          return rb_str_new_cstr(mlx::core::version());
-        }
-
-        extern "C" void Init_mlx_probe() {
-          VALUE probe = rb_define_module("MlxProbe");
-          rb_define_singleton_method(probe, "version", RUBY_METHOD_FUNC(mlx_version), 0);
-        }
-      CPP
-
-      ext = E::CMakeExtension.new("fixtures.mlx_probe", source)
+      FileUtils.cp_r(File.join(REPO_ROOT, "examples/extensions/axpby"), source)
+      ext = E::CMakeExtension.new("fixtures.axpby", source)
       builder = E::BuildExtension.with_options(use_ninja: true, generate_stubs: true)
       command = builder.new([ext], output_dir: dir, parallel: 1)
       assert command.generate_stubs
       capture_subprocess_io { assert command.run }
-      output, error, status = Open3.capture3(RbConfig.ruby, "-I", dir, "-rfixtures/mlx_probe", "-e", "puts MlxProbe.version")
-      assert status.success?, error
-      assert_equal MLX::Core.version, output.strip
-      signature = File.read(File.join(dir, "fixtures", "mlx_probe.rbs"))
-      assert_includes signature, "module MlxProbe"
-      assert_includes signature, "def self.version"
+      require File.join(dir, "fixtures/axpby")
+      assert_equal MLX::Core.version, Axpby.version
+      signature = File.read(File.join(dir, "fixtures", "axpby.rbs"))
+      assert_includes signature, "module Axpby"
+      assert_includes signature, "def self.call"
+
+      m = MLX::Core
+      x = m.arange(6, dtype: m.float32).reshape(2, 3).T
+      y = m.ones_like(x)
+      f = ->(a, b) { Axpby.call(a, b, 4.0, 2.0) }
+      result = f.call(x, y)
+      assert_match(/multiply/i, m.export_to_dot(StringIO.new, result))
+      GC.start
+      assert_equal [[2, 14], [6, 18], [10, 22]], result.to_a
+      assert_equal result.to_a, m.compile(f).call(x, y).to_a
+      assert_equal result.to_a, m.vmap(f).call(x, y).to_a
+      grads = m.grad(->(a, b) { f.call(a, b).sum }, argnums: [0, 1]).call(x, y)
+      assert_equal [4, 2], grads.map { |g| g[0, 0].item }
+      assert_raises(ArgumentError) { f.call(x, [1, 2, 3]) }
     end
   end
 

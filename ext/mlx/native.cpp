@@ -20,6 +20,7 @@
 #include <variant>
 #include <vector>
 
+#include <mlx_ruby/array.hpp>
 #include <nlohmann/json.hpp>
 
 #include "../mlx-onnx/native.hpp"
@@ -791,6 +792,19 @@ static mx::array array_unwrap(VALUE object) {
   TypedData_Get_Struct(object, ArrayWrapper, &array_data_type, wrapper);
   return wrapper->array;
 }
+
+namespace mlx_ruby {
+mx::array unwrap_array(VALUE object) {
+  if (!rb_typeddata_is_kind_of(object, &array_data_type)) {
+    throw std::invalid_argument("expected MLX::Core::Array");
+  }
+  return array_unwrap(object);
+}
+
+VALUE wrap_array(const mx::array& array) {
+  return array_wrap(array);
+}
+} // namespace mlx_ruby
 
 // Ruby scalars are weak operands. Array operands keep their own dtype.
 // In particular, adding a Float to a half-precision tensor stays in that
