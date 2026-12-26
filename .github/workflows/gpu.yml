@@ -1,12 +1,7 @@
-name: GPU tests
+name: Metal GPU tests
 
 on:
   workflow_dispatch:
-    inputs:
-      runners:
-        description: 'JSON array of Metal or CUDA runner labels'
-        required: false
-        type: string
   push:
     branches: ['update/**']
     paths: ['.github/workflows/gpu.yml']
@@ -15,37 +10,24 @@ permissions:
   contents: read
 
 jobs:
-  gpu:
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: ${{ fromJSON(inputs.runners || vars.MLX_GPU_RUNNERS || '["macos-15", "ubuntu-24.04"]') }}
-    runs-on: ${{ matrix.runner }}
+  metal:
+    runs-on: macos-26
     timeout-minutes: 120
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: 3
-      OPENBLAS_NUM_THREADS: 1
     steps:
-      - name: Verify hardware before building MLX
-        shell: bash
+      - name: Verify Metal before building MLX
         run: |
-          set -euo pipefail
-          uname -sm
-          if [[ "$RUNNER_OS" == macOS ]]; then
-            if ! swift -e 'import Metal; import Foundation; guard let d = MTLCreateSystemDefaultDevice() else { exit(1) }; print(d.name)'; then
-              echo "::error::No Metal device on this runner. GPU tests did not run."
-              exit 1
-            fi
-            xcrun --find metal || xcodebuild -downloadComponent MetalToolchain
-          else
-            if ! nvidia-smi --query-gpu=name,driver_version --format=csv; then
-              echo "::error::No NVIDIA device on this runner. GPU tests did not run."
-              exit 1
-            fi
-            nvcc --version
-            echo "MLX_BUILD_CUDA=ON" >> "$GITHUB_ENV"
-            echo "CMAKE_ARGS=-DMLX_BUILD_CUDA=ON" >> "$GITHUB_ENV"
-          fi
+          swift - <<'SWIFT'
+          import Foundation
+          import Metal
+          guard let device = MTLCreateSystemDefaultDevice() else {
+            print("::error::Metal is unavailable. GPU tests did not run.")
+            exit(1)
+          }
+          print("Metal device", device.name)
+          SWIFT
+          xcrun --find metal || xcodebuild -downloadComponent MetalToolchain
 
       - uses: actions/checkout@v6
         with:
@@ -57,12 +39,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install build dependencies
-        run: |
-          python -m pip install 'cmake>=3.25,<4' ninja
-          if [[ "$RUNNER_OS" == Linux ]]; then
-            sudo apt-get update
-            sudo apt-get install -y build-essential libopenblas-dev liblapacke-dev
-          fi
+        run: python -m pip install 'cmake>=3.25,<4' ninja
 
       - uses: ruby/setup-ruby@v1
         with:
@@ -96,6 +73,8 @@ jobs:
       - name: Run Ruby GPU suite
         env:
           MLX_TEST_REQUIRE_PYTHON: '1'
+          MLX_REQUIRE_GPU: '1'
+          TESTOPTS: '-v'
           MLX_TEST_TIMEOUT: '120'
           DOCS_TEST_CHILD_TIMEOUT: '90'
         run: bundle exec rake 'test:all[gpu]'

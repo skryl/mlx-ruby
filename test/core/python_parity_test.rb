@@ -12,6 +12,10 @@ class PythonParityTest < Minitest::Test
               nn: MLX::NN, losses: MLX::NN::Losses, upsample: MLX::NN }.freeze
 
   def test_public_api_in_each_namespace
+    if ENV["MLX_REQUIRE_GPU"] == "1"
+      assert_equal M.gpu, M.default_device
+      assert M.is_available(M.gpu)
+    end
     namespaces = MODULES.merge(config: M::Config, cuda: M::Cuda, metal: M::Metal,
                                distributed: M::Distributed, init: MLX::NN::Init, optimizers: MLX::Optimizers,
                                utils: MLX::Utils, extension: MLX::Extension, nn_utils: MLX::NN::Utils,
@@ -172,8 +176,9 @@ class PythonParityTest < Minitest::Test
     end
   end
 
-  def test_linalg_and_fourier_transforms
-    compare do
+  def test_linalg
+    # The LAPACK decompositions and solvers require the CPU.
+    compare(device: M.cpu) do
       a = M.array([[3.0, 1], [1, 2]])
       b = M.array([3.0, 2])
       %i[det slogdet inv pinv matrix_transpose norm matrix_norm eigvalsh cholesky].each do |name|
@@ -195,6 +200,12 @@ class PythonParityTest < Minitest::Test
       check(:matmul, a, b, namespace: :linalg)
       check(:vecdot, a, a, namespace: :linalg)
       %i[trace diagonal].each { |name| check(name, M.stack([a, a]), offset: 1, namespace: :linalg) }
+    end
+  end
+
+  def test_fourier_transforms
+    compare do
+      a = M.array([[3.0, 1], [1, 2]])
       %i[fft ifft rfft irfft hfft ihfft].each { |name| check(name, a, n: 4, norm: "ortho", namespace: :fft) }
       %i[fft2 ifft2 rfft2 irfft2 fftn ifftn rfftn irfftn].each do |name|
         check(name, a, axes: [0, 1], norm: "forward", namespace: :fft)
@@ -225,7 +236,10 @@ class PythonParityTest < Minitest::Test
       check(:gumbel, shape: [6], key: key, namespace: r)
       check(:permutation, M.arange(9).reshape(3, 3), axis: 1, key: key, namespace: r)
       check(:categorical, M.ones([2, 4]), num_samples: 3, key: key, namespace: r)
-      check(:multivariate_normal, M.zeros([2]), M.eye(2), shape: [2], key: key, namespace: r)
+    end
+    # The covariance factorization uses LAPACK's SVD.
+    compare(device: M.cpu) do
+      check(:multivariate_normal, M.zeros([2]), M.eye(2), shape: [2], key: M::Random.key(42), namespace: :random)
     end
   end
 
@@ -237,6 +251,9 @@ class PythonParityTest < Minitest::Test
       check(:layer_norm, x, w, w, 1e-5, namespace: :fast)
       check(:rope, x, 4, traditional: false, base: 10_000.0, scale: 0.5, offset: 2, namespace: :fast)
       check(:scaled_dot_product_attention, x, x, x, scale: 0.5, mask: "causal", window_size: 2, namespace: :fast)
+      qkv = M.sin(M.arange(384, dtype: M.float32)).reshape(1, 2, 3, 64)
+      check(:scaled_dot_product_attention, qkv, qkv, qkv, scale: 0.125,
+            force_fused: M.default_device.type == :gpu && M::Metal.is_available, namespace: :fast)
       check(:cross_entropy, x.reshape(4, 4), M.arange(4), namespace: :fast)
       q = M.ones([1, 2, 1, 2])
       g = M.ones([1, 2, 1])
@@ -476,9 +493,9 @@ class PythonParityTest < Minitest::Test
     @cases << [namespace, name, args, options]
   end
 
-  def compare
+  def compare(device: M.default_device)
     @cases = []
-    M.stream(M.cpu) do
+    M.stream(device) do
       yield
       reference_results.zip(@cases).each do |expected, (namespace, name, args, options)|
         options = options.merge(as_array: true) if %i[allclose array_equal].include?(name)
@@ -500,7 +517,7 @@ class PythonParityTest < Minitest::Test
   end
 
   def reference_results
-    results = run_reference(stdin_data: JSON.generate(operand(@cases)))
+    results = run_reference("--device", M.default_device.type.to_s, stdin_data: JSON.generate(operand(@cases)))
     assert_equal @cases.size, results.size
     results
   end

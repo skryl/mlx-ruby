@@ -1,5 +1,6 @@
 """Run the same small array operations against the pinned Python package."""
 
+import argparse
 import inspect
 import json
 import math
@@ -171,7 +172,14 @@ def run(module, name, args, options):
 
 
 if __name__ == "__main__":
-    mx.set_default_device(mx.cpu)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--inventory", action="store_true")
+    parser.add_argument("--device", choices=("cpu", "gpu"), default="cpu")
+    config = parser.parse_args()
+    device = getattr(mx, config.device)
+    if not mx.is_available(device):
+        raise RuntimeError(f"MLX reference device {config.device} is unavailable")
+    mx.set_default_device(device)
     mx.disable_compile()
     modules = {
         "core": mx,
@@ -187,7 +195,7 @@ if __name__ == "__main__":
         "losses": nn.losses,
         "upsample": nn.layers.upsample,
     }
-    if sys.argv[1:] == ["--inventory"]:
+    if config.inventory:
         print(json.dumps({"version": mx.__version__, "results": inventory()}))
         sys.exit()
     cases = json.load(sys.stdin)
