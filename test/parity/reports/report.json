@@ -1,10 +1,10 @@
 {
-  "generated_at": "2026-12-26T20:42:18Z",
+  "generated_at": "2026-12-26T22:27:37Z",
   "summary": {
     "top_level_missing_in_ruby": 0,
     "top_level_extra_in_ruby": 5,
     "core_missing_in_ruby": 0,
-    "core_extra_in_ruby": 78,
+    "core_extra_in_ruby": 83,
     "array_missing_in_ruby": 0,
     "array_extra_in_ruby": 44,
     "signature_missing_from_ruby": 0

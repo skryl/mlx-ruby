@@ -22,6 +22,12 @@ and its Python bindings. Ruby 3.3 or newer and a C++20 compiler are required.
   MLX Python, including mixed scalar operations and indexed updates.
 - Expanded the FFT, linear algebra, random, quantization, fast kernel and
   distributed APIs. Added sharded layers and synchronized gradient helpers.
+- Added `hypot`, `isin`, `svdvals`, `matrix_rank`, `matrix_power` and explicit
+  dtypes for sums and products. Integer and boolean max pooling preserve
+  border values when padding is enabled.
+- Support independent activation and weight formats in `qqmm` and
+  `gather_qqmm`. Packed FP8 matrix multiplication handles partial scale
+  tiles and indexed batches.
 - Updated neural network layers, losses, initializers, optimizer state and
   schedules. Compiled functions preserve nested Ruby containers and random
   state. CPU compilation tolerates Ruby thread wakeups.

@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-26T20:42:18Z",
+  "generated_at": "2026-12-26T22:27:37Z",
   "python": {
     "singleton_methods": {
       "update": {
@@ -4223,10 +4223,65 @@
         "arity": -1,
         "variadic": true
       },
-      "empty": {
+      "__array_api_version__": {
+        "c_func": null,
+        "arity": 0,
+        "variadic": false
+      },
+      "__array_namespace_info__": {
+        "c_func": null,
+        "arity": 0,
+        "variadic": false
+      },
+      "__version__": {
+        "c_func": null,
+        "arity": 0,
+        "variadic": false
+      },
+      "acos": {
         "c_func": null,
         "arity": -1,
         "variadic": true
+      },
+      "acosh": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "asarray": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "asin": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "asinh": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "atan": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "atan2": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "atanh": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "available?": {
+        "c_func": null,
+        "arity": 0,
+        "variadic": false
       },
       "bitwise_left_shift": {
         "c_func": null,
@@ -4238,7 +4293,7 @@
         "arity": -1,
         "variadic": true
       },
-      "empty_like": {
+      "can_cast": {
         "c_func": null,
         "arity": -1,
         "variadic": true
@@ -4253,57 +4308,117 @@
         "arity": -1,
         "variadic": true
       },
-      "isdtype": {
+      "custom_function": {
         "c_func": null,
         "arity": -1,
         "variadic": true
       },
-      "__array_api_version__": {
-        "c_func": null,
-        "arity": 0,
-        "variadic": false
-      },
-      "asarray": {
+      "empty": {
         "c_func": null,
         "arity": -1,
         "variadic": true
       },
-      "can_cast": {
+      "empty_like": {
         "c_func": null,
         "arity": -1,
         "variadic": true
-      },
-      "result_type": {
-        "c_func": null,
-        "arity": -1,
-        "variadic": true
-      },
-      "__version__": {
-        "c_func": null,
-        "arity": 0,
-        "variadic": false
-      },
-      "__array_namespace_info__": {
-        "c_func": null,
-        "arity": 0,
-        "variadic": false
-      },
-      "native_stream": {
-        "c_func": null,
-        "arity": 1,
-        "variadic": false
       },
       "ensure_native!": {
         "c_func": null,
         "arity": 0,
         "variadic": false
       },
-      "available?": {
+      "finfo": {
         "c_func": null,
-        "arity": 0,
+        "arity": 1,
         "variadic": false
       },
+      "from_dlpack": {
+        "c_func": null,
+        "arity": -2,
+        "variadic": true
+      },
+      "get": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "get_arch_list": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "hypot": {
+        "c_func": null,
+        "arity": -3,
+        "variadic": true
+      },
+      "iinfo": {
+        "c_func": null,
+        "arity": 1,
+        "variadic": false
+      },
+      "is_nax_available": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "isdtype": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "isin": {
+        "c_func": null,
+        "arity": -3,
+        "variadic": true
+      },
+      "matrix_norm": {
+        "c_func": null,
+        "arity": -2,
+        "variadic": true
+      },
+      "matrix_power": {
+        "c_func": null,
+        "arity": -3,
+        "variadic": true
+      },
+      "matrix_rank": {
+        "c_func": null,
+        "arity": -2,
+        "variadic": true
+      },
       "native_array": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "native_checkpoint": {
+        "c_func": null,
+        "arity": 1,
+        "variadic": false
+      },
+      "native_compile": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "native_export_to_dot": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "native_grad": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "native_jvp": {
+        "c_func": null,
+        "arity": 3,
+        "variadic": false
+      },
+      "native_load": {
         "c_func": null,
         "arity": -1,
         "variadic": true
@@ -4318,12 +4433,52 @@
         "arity": 2,
         "variadic": false
       },
+      "native_save_gguf": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
       "native_save_safetensors": {
         "c_func": null,
         "arity": -1,
         "variadic": true
       },
-      "native_save_gguf": {
+      "native_stream": {
+        "c_func": null,
+        "arity": 1,
+        "variadic": false
+      },
+      "native_value_and_grad": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "native_vjp": {
+        "c_func": null,
+        "arity": 3,
+        "variadic": false
+      },
+      "native_vmap": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "next_key": {
+        "c_func": null,
+        "arity": 0,
+        "variadic": false
+      },
+      "pow": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "printoptions": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "result_type": {
         "c_func": null,
         "arity": -1,
         "variadic": true
@@ -4338,142 +4493,7 @@
         "arity": -1,
         "variadic": true
       },
-      "native_export_to_dot": {
-        "c_func": null,
-        "arity": -1,
-        "variadic": true
-      },
-      "native_checkpoint": {
-        "c_func": null,
-        "arity": 1,
-        "variadic": false
-      },
-      "native_jvp": {
-        "c_func": null,
-        "arity": 3,
-        "variadic": false
-      },
-      "native_vjp": {
-        "c_func": null,
-        "arity": 3,
-        "variadic": false
-      },
-      "native_vmap": {
-        "c_func": null,
-        "arity": -1,
-        "variadic": true
-      },
-      "custom_function": {
-        "c_func": null,
-        "arity": -1,
-        "variadic": true
-      },
-      "finfo": {
-        "c_func": null,
-        "arity": 1,
-        "variadic": false
-      },
-      "iinfo": {
-        "c_func": null,
-        "arity": 1,
-        "variadic": false
-      },
-      "from_dlpack": {
-        "c_func": null,
-        "arity": -2,
-        "variadic": true
-      },
-      "native_load": {
-        "c_func": null,
-        "arity": -1,
-        "variadic": true
-      },
-      "native_value_and_grad": {
-        "c_func": null,
-        "arity": -1,
-        "variadic": true
-      },
-      "native_grad": {
-        "c_func": null,
-        "arity": -1,
-        "variadic": true
-      },
-      "acos": {
-        "c_func": null,
-        "arity": -1,
-        "variadic": true
-      },
-      "native_compile": {
-        "c_func": null,
-        "arity": -1,
-        "variadic": true
-      },
-      "acosh": {
-        "c_func": null,
-        "arity": -1,
-        "variadic": true
-      },
-      "asinh": {
-        "c_func": null,
-        "arity": -1,
-        "variadic": true
-      },
-      "asin": {
-        "c_func": null,
-        "arity": -1,
-        "variadic": true
-      },
-      "atan": {
-        "c_func": null,
-        "arity": -1,
-        "variadic": true
-      },
-      "atanh": {
-        "c_func": null,
-        "arity": -1,
-        "variadic": true
-      },
-      "atan2": {
-        "c_func": null,
-        "arity": -1,
-        "variadic": true
-      },
-      "pow": {
-        "c_func": null,
-        "arity": -1,
-        "variadic": true
-      },
-      "matrix_norm": {
-        "c_func": null,
-        "arity": -2,
-        "variadic": true
-      },
-      "printoptions": {
-        "c_func": null,
-        "arity": -1,
-        "variadic": true
-      },
       "scoped_update": {
-        "c_func": null,
-        "arity": -1,
-        "variadic": true
-      },
-      "update": {
-        "c_func": null,
-        "arity": -1,
-        "variadic": true
-      },
-      "get": {
-        "c_func": null,
-        "arity": -1,
-        "variadic": true
-      },
-      "get_arch_list": {
-        "c_func": null,
-        "arity": -1,
-        "variadic": true
-      },
-      "is_nax_available": {
         "c_func": null,
         "arity": -1,
         "variadic": true
@@ -4483,23 +4503,28 @@
         "arity": -1,
         "variadic": true
       },
+      "state": {
+        "c_func": null,
+        "arity": 0,
+        "variadic": false
+      },
       "stop_capture": {
         "c_func": null,
         "arity": -1,
         "variadic": true
       },
-      "next_key": {
+      "svdvals": {
         "c_func": null,
-        "arity": 0,
-        "variadic": false
+        "arity": -1,
+        "variadic": true
       },
-      "state": {
+      "update": {
         "c_func": null,
-        "arity": 0,
-        "variadic": false
+        "arity": -1,
+        "variadic": true
       }
     },
-    "count": 416
+    "count": 421
   },
   "diff": {
     "missing_from_ruby": [],
@@ -4534,6 +4559,7 @@
       "generic",
       "get_arch_list",
       "gpu",
+      "hypot",
       "iinfo",
       "inexact",
       "inf",
@@ -4543,6 +4569,9 @@
       "int8",
       "integer",
       "is_nax_available",
+      "isin",
+      "matrix_power",
+      "matrix_rank",
       "metal_device_info",
       "metal_is_available",
       "metal_is_nax_available",
@@ -4576,6 +4605,7 @@
       "start_capture",
       "stop_capture",
       "sum_gradients",
+      "svdvals",
       "uint16",
       "uint32",
       "uint64",

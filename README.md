@@ -76,6 +76,35 @@ Python is optional for core array and NN operations.
   CUDA toolkit. Use `MLX_DEFAULT_DEVICE=gpu` to select an available GPU.
   The Ruby default is CPU. Availability depends on the MLX backend and host.
 
+### Additional array operations
+
+The gem also implements the five functions added in the
+[MLX development snapshot at 9c1911c](https://github.com/ml-explore/mlx/tree/9c1911c470ad9bac2d484bb7406a8f05dfba6757).
+They run on the packaged 0.33.0 runtime.
+
+```ruby
+require "mlx"
+mx = MLX::Core
+x = mx.array([3.0, 5.0])
+mx.hypot(x, mx.array([4.0, 12.0])).to_a   # [5.0, 13.0]
+mx.isin(x, mx.array([5.0, 6.0])).to_a     # [false, true]
+x.sum(dtype: mx.int32).item               # 8
+a = mx.array([[2.0, 0.0], [0.0, 3.0]])
+mx::Linalg.svdvals(a).to_a                # [3.0, 2.0]
+mx::Linalg.matrix_rank(a).item            # 2
+mx::Linalg.matrix_power(a, 2).to_a        # [[4.0, 0.0], [0.0, 9.0]]
+```
+
+`sum` and `prod` accept a `dtype:` for the input and result. The singular
+value decomposition runs on the CPU in 0.33.0. Pass `stream: mx.cpu` for
+negative matrix powers.
+
+`qqmm` and `gather_qqmm` accept independent `mode_x:` and `mode_w:` values
+for NVFP4, MXFP4 and MXFP8. Existing `mode:` calls retain the native 0.33.0
+path. For packed E4M3 weights with a scale per 128 × 128 tile, use
+`mode: "fp8"` with `quantized_matmul` or `gather_qmm`. This path expands
+the weights to float32 for multiplication, so allow space for that copy.
+
 ## Requirements
 
 - Core build/runtime:

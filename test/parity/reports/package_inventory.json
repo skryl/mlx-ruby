@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-26T20:42:25Z",
+  "generated_at": "2026-12-26T22:27:40Z",
   "python": {
     "files": [
       "__array_api_info.py",
@@ -253,6 +253,7 @@
       "core/indexing.rb",
       "core/namespaces.rb",
       "core/operations.rb",
+      "core/quantized_products.rb",
       "distributed_utils/common.rb",
       "distributed_utils/config.rb",
       "distributed_utils/launch.rb",
@@ -504,6 +505,7 @@
       "core/indexing.rb",
       "core/namespaces.rb",
       "core/operations.rb",
+      "core/quantized_products.rb",
       "nn/layers/fully_sharded.rb",
       "onnx.rb",
       "tree.rb"

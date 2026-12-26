@@ -233,3 +233,24 @@ Operations
    where
    zeros
    zeros_like
+
+Additional Ruby operations
+--------------------------
+
+``MLX::Core.hypot(x, y)`` computes a broadcast Euclidean length with
+scaling to avoid overflowing or underflowing the intermediate squares.
+``MLX::Core.isin(values, candidates, invert: false)`` tests membership
+against flattened candidates and keeps the shape of ``values``.
+
+For ``sum`` and ``prod``, pass ``dtype:`` to cast the inputs before
+reduction and specify the result type. Boolean sums use ``any`` and
+boolean products use ``all``.
+
+Use ``mode_x:`` and ``mode_w:`` to select the activation and weight
+formats independently for ``qqmm`` and ``gather_qqmm``. These accept
+``"mxfp4"``, ``"mxfp8"`` and ``"nvfp4"``. When omitted, the weight format
+follows the activation format. A global scale applies only to NVFP4.
+
+``quantized_matmul`` and ``gather_qmm`` accept ``mode: "fp8"`` for
+E4M3 weights packed into uint32, with one float32 or bfloat16 scale per
+128 × 128 tile. This implementation expands the weights to float32.

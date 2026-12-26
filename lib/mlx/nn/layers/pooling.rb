@@ -14,7 +14,13 @@ module MLX
 
       def call(x)
         if @padding.any? { |p| p[0] > 0 }
-          x = MLX::Core.pad(x, [[0, 0], *@padding, [0, 0]], nil, @padding_value)
+          # A cast from negative infinity can produce zero for narrow
+          # integers or true for booleans, changing maxima at the border.
+          value = @padding_value
+          if @pooling_symbol == :max && !MLX::Core.issubdtype(x.dtype, MLX::Core.inexact)
+            value = x.dtype == MLX::Core.bool_ ? false : MLX::Core.iinfo(x.dtype).min
+          end
+          x = MLX::Core.pad(x, [[0, 0], *@padding, [0, 0]], nil, value)
         end
         windows = sliding_windows(x, @kernel_size, @stride)
         reduce_windows(windows)

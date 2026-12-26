@@ -22,8 +22,9 @@ module MLX
     module Linalg
       extend Namespace
       forward :cholesky, :cholesky_inv, :cross, :det, :eig, :eigh, :eigvals, :eigvalsh,
-              :inv, :lu, :lu_factor, :matmul, :matrix_norm, :matrix_transpose, :norm, :outer,
-              :pinv, :qr, :slogdet, :solve, :solve_triangular, :svd, :tensordot, :tri_inv,
+              :inv, :lu, :lu_factor, :matmul, :matrix_norm, :matrix_power, :matrix_rank,
+              :matrix_transpose, :norm, :outer, :pinv, :qr, :slogdet, :solve, :solve_triangular,
+              :svd, :svdvals, :tensordot, :tri_inv,
               :vecdot, :vector_norm
 
       def self.diagonal(x, offset: 0, stream: nil)
@@ -200,6 +201,67 @@ module MLX
       operation :cross, 2, axis: -1, stream: nil
       operation :svd, 1, compute_uv: true, stream: nil
 
+      def svdvals(a, stream: nil)
+        return self.stream(stream) { svdvals(a) } if stream
+
+        a = asarray(a)
+        raise ArgumentError, "svdvals expects at least two dimensions" if a.ndim < 2
+        unless [float32, float64, complex64].include?(a.dtype)
+          raise ArgumentError, "svdvals expects float32, float64 or complex64"
+        end
+        if a.size.zero?
+          return zeros([*a.shape[0...-2], a.shape.last(2).min], dtype: a.dtype == complex64 ? float32 : a.dtype)
+        end
+
+        # MLX 0.33.0 provides LAPACK SVD on the CPU. Preserve the caller's
+        # stream for the result and all subsequent operations.
+        return svd(a, compute_uv: false) if default_device == cpu
+
+        copy(svd(a, compute_uv: false, stream: cpu))
+      end
+
+      def matrix_rank(a, rtol: nil, stream: nil)
+        return self.stream(stream) { matrix_rank(a, rtol: rtol) } if stream
+
+        a = asarray(a)
+        values = svdvals(a)
+        return zeros(a.shape[0...-2], dtype: int32) if values.size.zero?
+
+        tolerance = if rtol.nil?
+          a.shape.last(2).max * finfo(values.dtype).eps
+        else
+          expand_dims(asarray(rtol, dtype: values.dtype), -1)
+        end
+        cutoff = max(values, axis: -1, keepdims: true) * tolerance
+        sum(values > cutoff, axis: -1, dtype: int32)
+      end
+
+      def matrix_power(a, n, stream: nil)
+        return self.stream(stream) { matrix_power(a, n) } if stream
+
+        a = asarray(a)
+        raise TypeError, "matrix_power expects an integer exponent" unless n.is_a?(Integer)
+        raise ArgumentError, "matrix_power expects square matrices" if a.ndim < 2 || a.shape[-1] != a.shape[-2]
+        raise ArgumentError, "matrix_power expects an inexact dtype" unless issubdtype(a.dtype, inexact)
+        return broadcast_to(eye(a.shape.last).astype(a.dtype), a.shape) if n.zero?
+
+        if n.negative?
+          raise ArgumentError, "negative powers require a CPU stream" unless default_device == cpu
+          unless [float32, float64].include?(a.dtype)
+            raise ArgumentError, "negative powers require float32 or float64"
+          end
+          a = inv(a)
+          n = -n
+        end
+        result = nil
+        while n.positive?
+          result = result ? matmul(result, a) : a if n.odd?
+          n >>= 1
+          a = matmul(a, a) if n.positive?
+        end
+        result
+      end
+
       def clear_streams
         Thread.current.thread_variable_set(:mlx_random_key, nil)
         super
@@ -315,7 +377,7 @@ module MLX
       inputs %i[a], :fft, :ifft, :fft2, :ifft2, :fftn, :ifftn, :rfft, :irfft, :rfft2, :irfft2,
              :rfftn, :irfftn, :hfft, :ihfft, :fftshift, :ifftshift, :qr, :inv, :pinv, :eig,
              :eigvals, :eigh, :eigvalsh, :lu, :lu_factor, :cholesky, :cholesky_inv, :tri_inv,
-             :det, :slogdet, :svd
+             :det, :slogdet, :svd, :svdvals
       inputs %i[x], :stft, :layer_norm, :rms_norm, :all_sum, :all_max, :all_min, :all_gather, :sum_scatter
       inputs %i[stft_matrix], :istft
       inputs %i[a b], :cross, :solve, :solve_triangular

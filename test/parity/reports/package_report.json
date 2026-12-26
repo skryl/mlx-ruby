@@ -1,8 +1,8 @@
 {
-  "generated_at": "2026-12-26T20:42:21Z",
+  "generated_at": "2026-12-26T22:27:38Z",
   "summary": {
     "files_missing_in_ruby": 0,
-    "files_extra_in_ruby": 7,
+    "files_extra_in_ruby": 8,
     "nn_missing_in_ruby": 0,
     "nn_extra_in_ruby": 0,
     "optimizers_missing_in_ruby": 0,

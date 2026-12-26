@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-26T20:42:18Z",
+  "generated_at": "2026-12-26T22:27:37Z",
   "checks": {
     "gguf_enabled_by_default": true,
     "safetensors_enabled": true,

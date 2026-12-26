@@ -1719,4 +1719,5 @@ end
 require_relative "core/operations"
 require_relative "core/array_api"
 require_relative "core/indexing"
+require_relative "core/quantized_products"
 require_relative "core/namespaces"

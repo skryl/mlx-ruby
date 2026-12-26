@@ -27,7 +27,8 @@ ruby_source.scan(
   }
 end
 
-CoreBindings.methods_for(PYTHON_SRC_ROOT).each do |name, method|
+# Ruby does not guarantee the order of singleton_methods between processes.
+CoreBindings.methods_for(PYTHON_SRC_ROOT).sort.each do |name, method|
   ruby_methods[name] ||= {
     "c_func" => nil, "arity" => method.arity, "variadic" => method.arity.negative?
   }

@@ -219,6 +219,51 @@ module MLX
       %i[count_nonzero minmax sum prod max min any all argmin argmax logsumexp].each do |name|
         operation name, 1, axis: nil, keepdims: false, stream: nil
       end
+      # Keep the original positional stream slot. Cast before reducing, then
+      # restore narrow integer types after MLX's 32-bit accumulation.
+      { sum: :any, prod: :all }.each do |name, logical|
+        define_method(name) do |x, *args, dtype: nil, **options|
+          return super(x, *args, **options) if dtype.nil?
+
+          stream = options.fetch(:stream, args[2])
+          input = astype(x, dtype, stream)
+          return public_send(logical, input, *args, **options) if input.dtype == bool_
+
+          result = super(input, *args, **options)
+          result.dtype == input.dtype ? result : astype(result, input.dtype, stream)
+        end
+      end
+
+      # Scale both operands before squaring. The scale cancels analytically,
+      # so its derivative should not depend on which operand was larger.
+      def hypot(x1, x2, stream: nil)
+        return self.stream(stream) { hypot(x1, x2) } if stream
+
+        type = result_type(x1, x2)
+        raise ArgumentError, "hypot does not support complex inputs" if type == complex64
+
+        type = float32 unless issubdtype(type, floating)
+        work_type = type == float64 ? float64 : float32
+        x = asarray(x1, dtype: type).astype(work_type)
+        y = asarray(x2, dtype: type).astype(work_type)
+        largest = stop_gradient(maximum(abs(x), abs(y)))
+        scale = where(equal(largest, 0), 1.0, largest)
+        norm = scale * sqrt(square(x / scale) + square(y / scale))
+        # An infinite operand takes precedence over a NaN in the other operand.
+        where(logical_or(isinf(x), isinf(y)), Float::INFINITY, norm).astype(type)
+      end
+
+      def isin(element, test_elements, invert: false, stream: nil)
+        return self.stream(stream) { isin(element, test_elements, invert: invert) } if stream
+
+        values = asarray(element)
+        candidates = asarray(test_elements)
+        return full(values.shape, invert, dtype: bool_) if candidates.size.zero?
+
+        matches = any(equal(expand_dims(values, -1), candidates.reshape(-1)), axis: -1)
+        invert ? logical_not(matches) : matches
+      end
+
       %i[cumsum cumprod].each do |name|
         operation name, 1, axis: nil, reverse: false, inclusive: true, dtype: nil, stream: nil
       end
