@@ -90,8 +90,18 @@ class KernelsAndIOTest < Minitest::Test
   end
 
   def test_shared_buffers_are_counted_once
-    view = @x.reshape(2, 2)
+    view = @x[0...1]
+    other = M.array([2, 3])
+    assert_raises(RuntimeError) { M.get_array_buffer_size(lazy: @x + 1) }
     M.eval(@x, view)
-    assert_equal @x.nbytes, M.get_array_buffer_size(@x, { tensors: [@x, view] })
+    # An allocator may return a larger block than the logical array size.
+    allocated = M.get_array_buffer_size(@x)
+    assert_operator allocated, :>=, @x.nbytes
+    assert_operator view.nbytes, :<, @x.nbytes
+    assert_equal allocated, M.get_array_buffer_size(view)
+    assert_equal allocated, M.get_array_buffer_size(@x, { tensors: [@x, nil, view] })
+    assert_equal allocated + M.get_array_buffer_size(other), M.get_array_buffer_size(@x, other)
+    assert_equal 0, M.get_array_buffer_size
+    assert_equal 0, M.get_array_buffer_size(M.array([]))
   end
 end
