@@ -11,6 +11,28 @@ class PythonParityTest < Minitest::Test
   MODULES = { core: M, linalg: M::Linalg, fft: M::FFT, random: M::Random, fast: M::Fast,
               nn: MLX::NN, losses: MLX::NN::Losses }.freeze
 
+  def test_public_api_in_each_namespace
+    namespaces = MODULES.merge(config: M::Config, cuda: M::Cuda, metal: M::Metal,
+                               distributed: M::Distributed, init: MLX::NN::Init, optimizers: MLX::Optimizers,
+                               utils: MLX::Utils, extension: MLX::Extension)
+    class_names = {"array" => :Array, "custom_function" => :CustomFunction, "finfo" => :Finfo, "iinfo" => :Iinfo}
+    api = run_reference("--inventory")
+    assert_equal namespaces.keys.map(&:to_s).sort, api.keys.sort
+    api.each do |key, members|
+      namespace = namespaces.fetch(key.to_sym)
+      refute_empty members, key
+      members.each do |name, methods|
+        if methods.nil?
+          assert namespace.respond_to?(name) || namespace.constants(false).include?(name.to_sym), "#{key}.#{name}"
+          next
+        end
+        klass = namespace.const_get(class_names.fetch(name, name), false)
+        missing = methods - (klass.public_instance_methods + klass.singleton_methods).map(&:to_s)
+        assert_empty missing, "#{key}.#{name}"
+      end
+    end
+  end
+
   def test_elementwise_and_reductions
     compare do
       x = M.array([[0.125, 0.25], [0.5, 0.75]])
@@ -340,15 +362,18 @@ class PythonParityTest < Minitest::Test
   end
 
   def reference_results
-    stdout, stderr, status = Open3.capture3(ENV.fetch("PYTHON", "python3"), REFERENCE,
-                                             stdin_data: JSON.generate(operand(@cases)))
+    results = run_reference(stdin_data: JSON.generate(operand(@cases)))
+    assert_equal @cases.size, results.size
+    results
+  end
+
+  def run_reference(*args, stdin_data: "")
+    stdout, stderr, status = Open3.capture3(ENV.fetch("PYTHON", "python3"), REFERENCE, *args, stdin_data: stdin_data)
     skip "Python MLX is unavailable (#{stderr.strip})" if status.exitstatus == 77
     assert status.success?, stderr
     response = JSON.parse(stdout)
     assert_equal M.__version__, response.fetch("version")
-    results = response.fetch("results")
-    assert_equal @cases.size, results.size
-    results
+    response.fetch("results")
   rescue Errno::ENOENT
     skip "Python is unavailable"
   end

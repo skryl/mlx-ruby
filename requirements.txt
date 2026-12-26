@@ -1,6 +1,8 @@
 # Python dependencies used by `rake benchmark:deps` / benchmark comparisons.
 mlx==0.33.0; sys_platform != "linux"
 mlx[cpu]==0.33.0; sys_platform == "linux"
+# Python mlx.extension imports setuptools for the binding inventory.
+setuptools
 # Graph IR -> ONNX conversion support.
 onnx
 # Optional local runtime validation.

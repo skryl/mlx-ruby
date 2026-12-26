@@ -1,5 +1,6 @@
 """Run the same small array operations against the pinned Python package."""
 
+import inspect
 import json
 import math
 import sys
@@ -12,6 +13,42 @@ try:
 except ImportError as exc:
     print(exc, file=sys.stderr)
     sys.exit(77)
+
+
+def inventory():
+    import mlx.extension as extension
+    import mlx.utils as utils
+
+    namespaces = {
+        "core": mx, "config": mx.config, "cuda": mx.cuda, "metal": mx.metal,
+        "distributed": mx.distributed, "fast": mx.fast, "fft": mx.fft,
+        "linalg": mx.linalg, "random": mx.random, "nn": nn, "init": nn.init,
+        "losses": nn.losses, "optimizers": optim, "utils": utils, "extension": extension,
+    }
+    api = {}
+    for key, module in namespaces.items():
+        # Ignore imported Python dependencies (e.g. typing and setuptools)
+        # and symbols re-exported from other MLX packages.
+        members = {}
+        for name, value in vars(module).items():
+            if name.startswith("_") or inspect.ismodule(value):
+                continue
+            if not module.__name__.startswith("mlx.core"):
+                owner = getattr(value, "__module__", "")
+                if owner != module.__name__ and not owner.startswith(module.__name__ + "."):
+                    continue
+            if inspect.isclass(value):
+                # Inherited setuptools and Python standard library helpers
+                # have no bearing on the Ruby builder's public interface.
+                members[name] = sorted({
+                    member for base in value.__mro__ if base.__module__.startswith("mlx.")
+                    for member in vars(base) if not member.startswith("_")
+                })
+            else:
+                members[name] = None
+        api[key] = members
+    api["random"]["state"] = None  # Provided lazily via module.__getattr__.
+    return api
 
 
 def operand(value):
@@ -100,6 +137,9 @@ if __name__ == "__main__":
         "nn": nn,
         "losses": nn.losses,
     }
+    if sys.argv[1:] == ["--inventory"]:
+        print(json.dumps({"version": mx.__version__, "results": inventory()}))
+        sys.exit()
     cases = json.load(sys.stdin)
     outputs = []
     for namespace, name, args, options in cases:
