@@ -44,6 +44,25 @@ class NamedArgumentsTest < Minitest::Test
     assert_equal 1, M.device_count(device_type: :cpu)
   end
 
+  def test_random_positional_arguments_and_streams
+    random = M::Random
+    key = random.key(12)
+    before = random.state.first
+    assert M.array_equal(random.split(key, 3, M.cpu), random.split(key: key, num: 3))
+    assert M.array_equal(random.uniform(-1, 2, [3], M.float16, key, M.cpu),
+                         random.uniform(low: -1, high: 2, shape: [3], dtype: M.float16, key: key))
+    assert M.array_equal(random.randint(-1, 2, [3], M.int32, key, M.cpu),
+                         random.randint(-1, 2, shape: [3], key: key))
+    logits = M.ones([2, 4])
+    samples = random.categorical(logits, -1, nil, 3, key, M.cpu)
+    assert_equal [2, 3], samples.shape
+    assert M.array_equal(samples, M.categorical(logits, -1, 3, key))
+    assert M.array_equal(samples, random.categorical(logits, -1, nil, num_samples: 3, key: key))
+    assert_raises(ArgumentError) { random.categorical(logits, -1, [2], 3) }
+    assert_raises(ArgumentError) { random.normal([2], shape: [4]) }
+    assert_same before, random.state.first
+  end
+
   def test_named_quantization_and_io
     w = M.ones([2, 64])
     packed, scales, biases = M.quantize(w)

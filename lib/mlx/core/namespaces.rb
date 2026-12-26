@@ -67,19 +67,21 @@ module MLX
       forward :seed, :key, :randint, :bernoulli, :truncated_normal, :gumbel, :categorical,
               :permutation, :multivariate_normal
 
-      def self.split(key, count = 2, num: count, stream: nil)
+      def self.split(key, num: 2, stream: nil)
         Core.random_split(key, num, stream: stream)
       end
 
-      def self.uniform(min = 0, max = 1, low: min, high: max, shape: [], dtype: nil, key: nil, stream: nil)
+      def self.uniform(low: 0, high: 1, shape: [], dtype: nil, key: nil, stream: nil)
         Core.uniform(shape, low, high, dtype, key, stream: stream)
       end
 
       %i[normal laplace].each do |name|
-        define_singleton_method(name) do |dims = [], shape: dims, dtype: nil, loc: nil, scale: nil, key: nil, stream: nil|
+        define_singleton_method(name) do |shape: [], dtype: nil, loc: nil, scale: nil, key: nil, stream: nil|
           Core.public_send(name, shape, loc, scale, dtype, key, stream: stream)
         end
       end
+
+      Arguments.functions(self, :split, :uniform, :normal, :laplace)
 
       def self.state
         thread = Thread.current
@@ -170,13 +172,11 @@ module MLX
       end
 
       def self.distribution(name, required, **defaults)
-        define_method(name) do |*args, stream: nil, **options|
-          if name == :categorical && options.key?(:num_samples)
-            raise ArgumentError, "specify only one of shape and num_samples" if options[:shape]
-
-            options[:shape] = options.delete(:num_samples)
-          end
-          keys = defaults.keys
+        keys = defaults.keys + [:stream]
+        define_method(name) do |*args, **options|
+          # Earlier Ruby calls used one slot for shape or num_samples,
+          # immediately followed by the key.
+          args.insert(3, nil) if name == :categorical && args[3].is_a?(Core::Array)
           unless args.size.between?(required, required + keys.size)
             raise ArgumentError, "invalid argument count for #{name}"
           end
@@ -185,6 +185,12 @@ module MLX
           raise ArgumentError, "invalid or duplicate keywords: #{unknown}" unless unknown.empty?
 
           args.concat(remaining.map { |k| options.fetch(k, defaults[k]) })
+          stream = args.pop
+          if name == :categorical
+            count = args.delete_at(3)
+            raise ArgumentError, "specify only one of shape and num_samples" if args[2] && count
+            args[2] ||= count
+          end
           args[-1] ||= Random.next_key
           stream ? self.stream(stream) { super(*args) } : super(*args)
         end
@@ -196,7 +202,7 @@ module MLX
       distribution :bernoulli, 0, p: 0.5, shape: nil, key: nil
       distribution :truncated_normal, 2, shape: nil, dtype: nil, key: nil
       distribution :gumbel, 0, shape: [], dtype: nil, key: nil
-      distribution :categorical, 1, axis: -1, shape: nil, key: nil
+      distribution :categorical, 1, axis: -1, shape: nil, num_samples: nil, key: nil
       distribution :permutation, 1, axis: 0, key: nil
       distribution :multivariate_normal, 2, shape: [], dtype: nil, key: nil
 
@@ -270,7 +276,6 @@ module MLX
       inputs %i[x src], :recv_like
       inputs %i[shape dtype src], :recv
       inputs %i[seed], :seed, :key
-      inputs %i[key], :split, on: Random
       inputs %i[low high], :randint
       inputs %i[lower upper], :truncated_normal
       inputs %i[logits], :categorical

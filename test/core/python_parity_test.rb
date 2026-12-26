@@ -134,6 +134,9 @@ class PythonParityTest < Minitest::Test
       key = M::Random.key(42)
       check(:key, 42, namespace: r)
       check(:split, key, num: 3, namespace: r)
+      check(:uniform, -1.5, 0.3, [2, 3], M.float32, key, namespace: r)
+      %i[normal laplace].each { |name| check(name, [2], M.float32, -0.5, 2.0, key, namespace: r) }
+      check(:categorical, M.ones([2, 4]), -1, nil, 3, key, namespace: r)
       check(:uniform, -1.5, 0.3, shape: [2, 3], key: key, namespace: r)
       %i[normal laplace].each { |name| check(name, [2, 2], loc: -0.5, scale: 2.0, key: key, namespace: r) }
       check(:randint, -4, 5, shape: [6], key: key, namespace: r)
