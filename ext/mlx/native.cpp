@@ -5141,7 +5141,8 @@ static VALUE core_fftshift(int argc, VALUE* argv, VALUE) {
       return array_wrap(mxfft::fftshift(a_v, stream_v));
     }
     return array_wrap(
-        mxfft::fftshift(a_v, int_vector_from_ruby(axes), stream_v));
+        mxfft::fftshift(
+            a_v, int_vector_from_ruby_or_scalar(axes, {}, "axes"), stream_v));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -5160,7 +5161,8 @@ static VALUE core_ifftshift(int argc, VALUE* argv, VALUE) {
       return array_wrap(mxfft::ifftshift(a_v, stream_v));
     }
     return array_wrap(
-        mxfft::ifftshift(a_v, int_vector_from_ruby(axes), stream_v));
+        mxfft::ifftshift(
+            a_v, int_vector_from_ruby_or_scalar(axes, {}, "axes"), stream_v));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -6196,13 +6198,17 @@ static VALUE core_allclose(int argc, VALUE* argv, VALUE) {
     VALUE rtol;
     VALUE atol;
     VALUE equal_nan;
-    rb_scan_args(argc, argv, "23", &a, &b, &rtol, &atol, &equal_nan);
+    VALUE as_array;
+    rb_scan_args(argc, argv, "24", &a, &b, &rtol, &atol, &equal_nan, &as_array);
 
     const double rtol_v = NIL_P(rtol) ? 1e-5 : NUM2DBL(rtol);
     const double atol_v = NIL_P(atol) ? 1e-8 : NUM2DBL(atol);
     const bool equal_nan_v = NIL_P(equal_nan) ? false : RTEST(equal_nan);
 
     auto out = mx::allclose(array_unwrap(a), array_unwrap(b), rtol_v, atol_v, equal_nan_v);
+    if (RTEST(as_array) || out.is_tracer()) {
+      return array_wrap(out);
+    }
     return out.item<bool>() ? Qtrue : Qfalse;
   } catch (const std::exception& error) {
     raise_std_exception(error);
@@ -6286,13 +6292,17 @@ static VALUE core_array_equal(int argc, VALUE* argv, VALUE) {
     VALUE a;
     VALUE b;
     VALUE equal_nan;
-    rb_scan_args(argc, argv, "21", &a, &b, &equal_nan);
+    VALUE as_array;
+    rb_scan_args(argc, argv, "22", &a, &b, &equal_nan, &as_array);
     const bool equal_nan_v = NIL_P(equal_nan) ? false : RTEST(equal_nan);
 
     auto out = mx::array_equal(
         array_from_ruby(a, std::nullopt),
         array_from_ruby(b, std::nullopt),
         equal_nan_v);
+    if (RTEST(as_array) || out.is_tracer()) {
+      return array_wrap(out);
+    }
     return out.item<bool>() ? Qtrue : Qfalse;
   } catch (const std::exception& error) {
     raise_std_exception(error);

@@ -51,6 +51,19 @@ class Mlx033Test < Minitest::Test
     assert_equal 3 + 2i, M.array(3 + 2i).__complex__
   end
 
+  def test_scalar_comparisons_can_stay_in_the_graph
+    %i[allclose array_equal].each do |name|
+      assert_equal false, M.public_send(name, @x, @x + 1)
+      predicate = M.public_send(name, @x, @x, as_array: true)
+      assert_equal M.bool_, predicate.dtype
+      assert_equal [], predicate.shape
+      assert_equal true, predicate.item
+      compiled = M.compile(->(a, b) { M.public_send(name, a, b) })
+      assert_equal false, compiled.call(@x, @x + 1).item
+      assert_equal true, compiled.call(@x, @x).item
+    end
+  end
+
   def test_native_mean_handles_empty_and_multiple_axes
     x = M.arange(8).reshape(2, 2, 2)
     unchanged = M.mean(x, axis: [])

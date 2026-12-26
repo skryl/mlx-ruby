@@ -760,10 +760,9 @@ module MLX
           end
 
           update = zeropower_via_newtonschulz5(update, steps: ns_steps)
-          update = MLX::Core.reshape(update, original_shape) if reshape_needed
-
           ratio = update.shape[-2].to_f / update.shape[-1].to_f
           lr *= Math.sqrt([1.0, ratio].max)
+          update = MLX::Core.reshape(update, original_shape) if reshape_needed
         end
 
         MLX::Core.subtract(parameter, MLX::Core.multiply(update, lr))
@@ -783,8 +782,8 @@ module MLX
         x = MLX::Core.divide(x, MLX::Core.add(MLX::Core.norm(x), 1e-7))
         steps.to_i.times do
           a_mat = MLX::Core.matmul(x, x.T)
-          b_mat = MLX::Core.addmm(MLX::Core.multiply(a_mat, b), a_mat, a_mat, 1.0, c)
-          x = MLX::Core.addmm(MLX::Core.multiply(x, a), b_mat, x, 1.0, 1.0)
+          b_mat = MLX::Core.addmm(b * a_mat, a_mat, a_mat, alpha: c)
+          x = MLX::Core.addmm(a * x, b_mat, x)
         end
 
         x = x.T if transpose_needed
@@ -797,7 +796,7 @@ module MLX
 
       norm_squared = MLX::Utils.tree_reduce(
         lambda do |acc, grad|
-          MLX::Core.add(acc, MLX::Core.sum(MLX::Core.square(grad)))
+          acc + grad.astype(MLX::Core.float32).square.sum
         end,
         grads,
         MLX::Core.array(0.0, MLX::Core.float32)
@@ -811,7 +810,9 @@ module MLX
         one
       )
 
-      clipped = MLX::Utils.tree_map(lambda { |g| MLX::Core.multiply(g, normalizer) }, grads)
+      clipped = MLX::Utils.tree_map(
+        ->(g) { (g.astype(MLX::Core.float32) * normalizer).astype(g.dtype) }, grads
+      )
       [clipped, total_norm]
     end
   end

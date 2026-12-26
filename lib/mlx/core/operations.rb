@@ -66,8 +66,11 @@ module MLX
       scoped :clip, 1, a_min: nil, a_max: nil
       scoped :round, 1, decimals: 0
       scoped :nan_to_num, 1, nan: 0.0, posinf: nil, neginf: nil
-      scoped :array_equal, 2, equal_nan: false
-      %i[allclose isclose].each { |name| scoped name, 2, rtol: 1e-5, atol: 1e-8, equal_nan: false }
+      # Keep Ruby predicates usable in conditionals. Traced calls and
+      # as_array: true return lazy scalar arrays for further MLX operations.
+      scoped :array_equal, 2, equal_nan: false, as_array: false
+      scoped :allclose, 2, rtol: 1e-5, atol: 1e-8, equal_nan: false, as_array: false
+      scoped :isclose, 2, rtol: 1e-5, atol: 1e-8, equal_nan: false
       %i[diag tril triu].each { |name| scoped name, 1, k: 0 }
       scoped :reshape, 1, shape: nil
       scoped :view, 1, dtype: nil

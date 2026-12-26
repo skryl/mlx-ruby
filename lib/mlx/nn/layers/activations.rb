@@ -92,7 +92,7 @@ module MLX
       end
 
       def step(x, threshold: 0.0)
-        MLX::Core.where(MLX::Core.greater(x, threshold), 1, 0)
+        MLX::Core.where(MLX::Core.greater_equal(x, threshold), 1, 0)
       end
 
       def selu(x)

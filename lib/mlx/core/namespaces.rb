@@ -140,7 +140,13 @@ module MLX
       %i[fftshift ifftshift].each { |name| operation name, 1, axes: nil, stream: nil }
       %i[qr inv pinv lu lu_factor eig eigvals].each { |name| operation name, 1, stream: nil }
       %i[tri_inv cholesky cholesky_inv].each { |name| operation name, 1, upper: false, stream: nil }
-      %i[eigh eigvalsh].each { |name| operation name, 1, uplo: "L", stream: nil }
+      %i[eigh eigvalsh].each do |name|
+        define_method(name) do |a, triangle = "L", target = nil, uplo: triangle, stream: target, **options|
+          raise ArgumentError, "unknown #{name} options" unless (options.keys - [:UPLO]).empty?
+
+          super(a, options.fetch(:UPLO, uplo), stream)
+        end
+      end
       operation :solve, 2, stream: nil
       operation :solve_triangular, 2, upper: false, stream: nil
       operation :cross, 2, axis: -1, stream: nil
