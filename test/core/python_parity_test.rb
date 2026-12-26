@@ -82,6 +82,7 @@ class PythonParityTest < Minitest::Test
       check(:flatten, x)
       check(:reshape, x, [2, -1])
       check(:unflatten, x, -1, [2, 2])
+      check(:unflatten, x, -1, [2, -1])
       check(:split, x, [1, 3], axis: 1)
       check(:stack, [x, x], axis: 1)
       check(:concatenate, [x, x], axis: 1)

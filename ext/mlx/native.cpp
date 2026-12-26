@@ -2847,7 +2847,8 @@ static VALUE core_pad(int argc, VALUE* argv, VALUE) {
 
 static VALUE core_unflatten(VALUE, VALUE array, VALUE axis, VALUE shape) {
   try {
-    return array_wrap(mx::unflatten(array_unwrap(array), NUM2INT(axis), shape_from_ruby(shape)));
+    return array_wrap(mx::unflatten(
+        array_unwrap(array), NUM2INT(axis), shape_from_ruby(shape, true)));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;

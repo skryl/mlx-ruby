@@ -6,6 +6,15 @@ require File.join(RUBY_ROOT, "lib", "mlx")
 class NamedArgumentsTest < Minitest::Test
   M = MLX::Core
 
+  def test_unflatten_infers_one_dimension
+    x = M.arange(6).reshape(2, 3)
+    assert_equal [2, 1, 3], M.unflatten(x, -1, [1, -1]).shape
+    assert_equal x.reshape(2, 3, 1).to_a, M.unflatten(x, axis: 1, shape: [-1, 1]).to_a
+    assert_raises(ArgumentError) { M.unflatten(x, 1, [1, -2]) }
+    assert_raises(RuntimeError) { M.unflatten(x, 1, [-1, -1]) }
+    assert_raises(RuntimeError) { M.unflatten(x, 1, [2, -1]) }
+  end
+
   def test_creation_and_arithmetic
     x = M.ones(shape: [2, 2], dtype: M.float16)
     y = M.full(shape: [2, 2], vals: 2, dtype: M.float16)
