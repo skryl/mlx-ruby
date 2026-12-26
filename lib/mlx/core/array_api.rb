@@ -4,7 +4,7 @@ module MLX
   module Core
     class Finfo
       def bits
-        dtype == Core.complex64 ? 32 : dtype.size * 8
+        dtype.size * 8
       end
 
       def smallest_normal
@@ -33,15 +33,18 @@ module MLX
       alias __pos__ +@
 
       def __index__
-        raise TypeError, "expected an integer array" unless Core.isdtype(dtype, "integral")
+        unless ndim.zero? && Core.isdtype(dtype, "integral")
+          raise TypeError, "only a scalar integer array can be used as an index"
+        end
 
         __int__
       end
+      alias to_int __index__
 
       def __complex__
         raise ArgumentError, "expected a single element" unless size == 1
 
-        Complex(item)
+        Complex(numeric_item)
       end
 
       def __array__(type = nil, dtype: type, copy: nil)

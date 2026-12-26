@@ -8777,6 +8777,46 @@ static VALUE array_bytes(VALUE self) {
   });
 }
 
+static VALUE array_marshal_load(VALUE self, VALUE state) {
+  rb_check_frozen(self);
+  Check_Type(state, T_ARRAY);
+  if (RARRAY_LEN(state) != 3)
+    rb_raise(rb_eArgError, "Expected [shape, dtype, bytes]");
+  VALUE bytes = rb_ary_entry(state, 2);
+  Check_Type(bytes, T_STRING);
+  auto dtype = dtype_from_symbol(rb_ary_entry(state, 1));
+  ArrayWrapper* wrapper = nullptr;
+  TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
+  return with_mlx_errors([&]() -> VALUE {
+    auto shape = shape_from_ruby(rb_ary_entry(state, 0));
+    // Check non-zero extents even for empty arrays so that shape strides
+    // cannot overflow when MLX constructs the descriptor.
+    int64_t size = dtype.size();
+    bool empty = false;
+    for (auto dim : shape) {
+      if (!dim) {
+        empty = true;
+      } else {
+        if (size > std::numeric_limits<int64_t>::max() / dim)
+          throw std::invalid_argument("Array shape overflows storage size");
+        size *= dim;
+      }
+    }
+    if (empty)
+      size = 0;
+    if (RSTRING_LEN(bytes) != size)
+      throw std::invalid_argument(
+          "Array byte length does not match shape and dtype");
+    auto result = mx::array(std::move(shape), dtype, nullptr, {});
+    result.set_data(mx::allocator::malloc(size));
+    if (size)
+      std::memcpy(result.data<char>(), RSTRING_PTR(bytes), size);
+    result.set_status(mx::array::Status::available);
+    wrapper->array = std::move(result);
+    return self;
+  });
+}
+
 static VALUE array_format(VALUE self) {
   return with_mlx_errors([&]() -> VALUE {
     std::ostringstream out;
@@ -9086,6 +9126,8 @@ extern "C" void Init_native(void) {
   rb_define_method(cArray, "shape", RUBY_METHOD_FUNC(array_shape), 0);
   rb_define_method(cArray, "dtype", RUBY_METHOD_FUNC(array_dtype), 0);
   rb_define_method(cArray, "__bytes__", RUBY_METHOD_FUNC(array_bytes), 0);
+  rb_define_method(
+      cArray, "marshal_load", RUBY_METHOD_FUNC(array_marshal_load), 1);
   rb_define_method(cArray, "to_s", RUBY_METHOD_FUNC(array_format), 0);
   rb_define_singleton_method(mCore, "copy", RUBY_METHOD_FUNC(core_copy), 1);
   rb_define_method(cArray, "item", RUBY_METHOD_FUNC(array_item), 0);

@@ -77,6 +77,57 @@ class ArrayProtocolTest < Minitest::Test
     assert_equal [1, 2, 3], M.from_dlpack(capsule).to_a
   end
 
+  def test_marshal_preserves_bytes_dtype_and_shape
+    M.stream(M.cpu) do
+      %i[bool_ uint8 uint16 uint32 uint64 int8 int16 int32 int64 float16 bfloat16 float32 float64 complex64].each do |name|
+        a = M.array([[1, 2, 3], [4, 5, 6]], M.public_send(name))
+        [a, a.T, a[:all, 1..], a[0, 0], a[0...0]].each do |x|
+          restored = Marshal.load(Marshal.dump(x))
+          assert_instance_of M::Array, restored
+          assert_equal x.shape, restored.shape
+          assert_equal x.dtype, restored.dtype
+          assert_equal x.__bytes__, restored.__bytes__
+        end
+      end
+    end
+    x = M.array([1.0, -0.0, Float::NAN, Float::INFINITY, -Float::INFINITY])
+    assert_equal x.__bytes__, Marshal.load(Marshal.dump(x)).__bytes__
+    [M.array(false), M.zeros([0, 1, 2]), M.zeros([2, 0, 4]), M.array(Complex(1, 2))].each do |a|
+      restored = a.__setstate__(a.__getstate__)
+      assert_equal a.to_a, restored.to_a
+      assert_equal a.shape, restored.shape
+    end
+  end
+
+  def test_marshal_validates_shape_dtype_and_byte_count_before_replacing_an_array
+    assert_raises(ArgumentError) { @x.marshal_load([]) }
+    assert_raises(ArgumentError) { @x.marshal_load([[1], :unknown, ""]) }
+    assert_raises(RuntimeError) { @x.marshal_load([[3], :int32, "short"]) }
+    assert_raises(RuntimeError) { @x.marshal_load([[2**30, 2**30, 2**30], :int32, ""]) }
+    assert_equal [1, 2, 3], @x.to_a
+  end
+
+  def test_index_conversion_numeric_limits_and_formatting
+    assert_equal 2, [3, 2, 1][M.array(1)]
+    assert_raises(TypeError) { M.array([1]).__index__ }
+    assert_raises(TypeError) { M.array(3.0).__index__ }
+    assert_equal 1, M.array(true).__int__
+    assert_equal 0.0, M.array(false).__float__
+    assert_equal Complex(1), M.array(true).__complex__
+    assert_equal M.float32, M.finfo(M.complex64).dtype
+    assert_equal 2.0**-23, M.finfo(M.float32).eps
+    assert_equal 3.4028234663852886e38, M.finfo(M.float32).max
+    assert_raises(ArgumentError) { M.iinfo(M.bool_) }
+    assert_equal "array([1, 2, 3], dtype=int32)", @x.__repr__
+    assert_equal @x.to_s, @x.__format__
+    assert_raises(TypeError) { M.array([1.0]).__format__(".1f") }
+    assert_equal "0.4", M.array(0.35487).__format__(".1f")
+    assert_equal "3.00", @x[-1].__format__(".2f")
+    assert_equal "0.50", M.array(0.5).__format__("%0.2f")
+    assert_equal "0003", @x[-1].__format__("0>4d")
+    assert_equal "12.5%", M.array(0.125).__format__(".1%")
+  end
+
   def test_dynamic_slicing
     start = M.array([1])
     assert_equal [2, 3], M.slice(@x, start_indices: start, axes: [0], slice_size: [2]).to_a

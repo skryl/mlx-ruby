@@ -24,18 +24,18 @@ module MLX
     class Finfo
       FLOAT_INFO = {
         "float16" => { min: -65_504.0, max: 65_504.0, eps: 9.765625e-4 },
-        "bfloat16" => { min: -3.389531389e38, max: 3.389531389e38, eps: 7.8125e-3 },
-        "float32" => { min: -3.4028235e38, max: 3.4028235e38, eps: 1.1920929e-7 },
+        "bfloat16" => { min: -3.3895313892515355e38, max: 3.3895313892515355e38, eps: 7.8125e-3 },
+        "float32" => { min: -3.4028234663852886e38, max: 3.4028234663852886e38, eps: 1.1920928955078125e-7 },
         "float64" => { min: -Float::MAX, max: Float::MAX, eps: Float::EPSILON },
-        "complex64" => { min: -3.4028235e38, max: 3.4028235e38, eps: 1.1920929e-7 }
       }.freeze
 
       attr_reader :dtype, :min, :max, :eps
 
       def initialize(dtype)
-        @dtype = dtype
-        info = FLOAT_INFO[dtype_name(dtype)]
-        raise ArgumentError, "unsupported dtype for finfo: #{dtype_name(dtype)}" if info.nil?
+        name = dtype_name(dtype)
+        name = "float32" if name == "complex64"
+        info = FLOAT_INFO.fetch(name) { raise ArgumentError, "unsupported dtype for finfo: #{name}" }
+        @dtype = Core.public_send(name)
 
         @min = info[:min]
         @max = info[:max]
@@ -55,7 +55,6 @@ module MLX
 
     class Iinfo
       INT_INFO = {
-        "bool_" => { min: 0, max: 1 },
         "uint8" => { min: 0, max: 255 },
         "uint16" => { min: 0, max: 65_535 },
         "uint32" => { min: 0, max: 4_294_967_295 },
@@ -69,9 +68,9 @@ module MLX
       attr_reader :dtype, :min, :max
 
       def initialize(dtype)
-        @dtype = dtype
-        info = INT_INFO[dtype_name(dtype)]
-        raise ArgumentError, "unsupported dtype for iinfo: #{dtype_name(dtype)}" if info.nil?
+        name = dtype_name(dtype)
+        info = INT_INFO.fetch(name) { raise ArgumentError, "unsupported dtype for iinfo: #{name}" }
+        @dtype = Core.public_send(name)
 
         @min = info[:min]
         @max = info[:max]
@@ -1215,9 +1214,9 @@ module MLX
       EPSILON_BY_DTYPE = {
         "float16" => 9.765625e-4,
         "bfloat16" => 7.8125e-3,
-        "float32" => 1.1920929e-7,
+        "float32" => 1.1920928955078125e-7,
         "float64" => Float::EPSILON,
-        "complex64" => 1.1920929e-7
+        "complex64" => 1.1920928955078125e-7
       }.freeze
 
       def T
@@ -1324,7 +1323,7 @@ module MLX
       end
 
       def __repr__
-        inspect
+        to_s
       end
 
       def __bool__
@@ -1337,13 +1336,13 @@ module MLX
       def __int__
         raise ArgumentError, "only size-1 arrays can be converted to Integer" if size != 1
 
-        Integer(item)
+        Integer(numeric_item)
       end
 
       def __float__
         raise ArgumentError, "only size-1 arrays can be converted to Float" if size != 1
 
-        Float(item)
+        Float(numeric_item)
       end
 
       def __hash__
@@ -1553,34 +1552,64 @@ module MLX
         __copy__
       end
 
+      def marshal_dump
+        [shape, dtype.name, __bytes__]
+      end
+
       def __getstate__
-        dtype_name = if dtype.respond_to?(:name)
-          dtype.name.to_s
-        else
-          dtype.to_s
-        end
-        {
-          "values" => to_a,
-          "dtype" => dtype_name
-        }
+        { "values" => to_a, "dtype" => dtype.name.to_s, "shape" => shape }
       end
 
       def __setstate__(state)
-        values = state["values"] || state[:values]
+        values = state.fetch("values") { state.fetch(:values) }
         dtype_name = state["dtype"] || state[:dtype]
-        if !dtype_name.nil? && MLX::Core.respond_to?(dtype_name.to_sym)
-          MLX::Core.array(values, MLX::Core.public_send(dtype_name.to_sym))
-        else
-          MLX::Core.array(values)
-        end
+        dims = state["shape"] || state[:shape]
+        array = Core.array(values, dtype_name)
+        dims ? array.reshape(dims) : array
       end
 
       def __format__(format_spec = "")
-        if size == 1 && !format_spec.to_s.empty?
-          kernel = Kernel.format(format_spec, item)
-          return kernel
+        # Continue to accept Ruby printf specifications as well as the
+        # precision, sign and width syntax used by MLX scalar formats.
+        spec = format_spec.to_s
+        if spec.start_with?("%") && spec != "%"
+          return size == 1 ? ::Kernel.format(spec, numeric_item) : to_a.to_s
         end
-        to_a.to_s
+        unless ndim.zero?
+          raise TypeError, "only scalar arrays support format specifications" unless spec.empty?
+
+          return to_s
+        end
+
+        value = item
+        if spec.empty?
+          return value ? "True" : "False" if dtype == Core.bool_
+
+          return value.to_s
+        end
+        value = value ? 1 : 0 if dtype == Core.bool_
+        match = /\A(?:(.?)([<^>]))?([+ -]?[#]?0?)(\d*)(\.\d+)?([bcdeEfFgGoxX%]?)\z/.match(spec)
+        raise ArgumentError, "invalid number format #{spec.inspect}" unless match
+
+        fill, alignment, flags, width, precision, kind = match.captures
+        kind = (precision || value.is_a?(Float)) ? "g" : "d" if kind.empty?
+        percent = kind == "%"
+        kind = "f" if percent || kind == "F"
+        value *= 100 if percent
+        formatted = ::Kernel.format("%#{flags}#{width unless alignment}#{precision}#{kind}", value)
+        formatted += "%" if percent
+        fill = " " if fill.to_s.empty?
+        case alignment
+        when "<" then formatted.ljust(width.to_i, fill)
+        when ">" then formatted.rjust(width.to_i, fill)
+        when "^" then formatted.center(width.to_i, fill)
+        else formatted
+        end
+      end
+
+      private def numeric_item
+        value = item
+        dtype == Core.bool_ ? (value ? 1 : 0) : value
       end
 
       def __dlpack__(queue = nil, stream: queue, max_version: nil, dl_device: nil, copy: nil)
