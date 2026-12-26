@@ -66,8 +66,8 @@ Python is optional for core array and NN operations.
 - `arange` with integer arguments defaults to `int32`. Supply a floating
   argument or set `dtype:` explicitly for floating point output.
 - GGUF and safetensors support are built by default. Set `MLX_BUILD_GGUF=OFF`
-  during installation to omit GGUF. The build applies a compatibility patch
-  to a private copy of the pinned ONNX adapter.
+  during installation to omit GGUF. The native ONNX exporter uses the
+  same MLX 0.33.0 revision as the Ruby extension.
 - NPY, NPZ and safetensors accept file paths or binary IO. Pass `format:`
   when loading an IO with no filename. NPZ uses Python 3's standard
   `zipfile` module. GGUF takes a file path. Ruby `Marshal` round trips also
@@ -80,12 +80,12 @@ Python is optional for core array and NN operations.
 
 - Core build/runtime:
   - Ruby `>= 3.3` (from `mlx.gemspec`)
-  - Git (with submodule support) and `patch`
+  - Git with submodule support
   - CMake `>= 3.25`
   - C++20-capable toolchain
   - macOS: Xcode command-line tools + Metal toolchain
   - Linux: standard build tools + BLAS/LAPACK headers (`build-essential cmake
-    patch libopenblas-dev liblapacke-dev`)
+    libopenblas-dev liblapacke-dev`)
 - ONNX export / benchmark helpers:
   - Python 3 with packages from `requirements.txt`
   - `onnx` package available for parity/check utilities in tests and tooling
@@ -418,9 +418,10 @@ End-to-end flow:
    payload with `MLX::ONNX.export_graph_ir_json`).
 2. Generate ONNX JSON debug stubs with `MLX::ONNX.graph_ir_to_onnx_json`
    or directly with `MLX::ONNX.export_onnx_json`.
-3. Run ONNX export readiness diagnostics with
-   `MLX::ONNX.export_onnx_compatibility_report` and inspect
-   `unsupported_ops`.
+3. Run `MLX::ONNX.export_onnx_compatibility_report(fun, *inputs, opset: 18)`
+   with the same opset you plan to export. Inspect `unsupported_ops` and
+   the `reason` on each unsupported entry in `nodes`. For example, a
+   floating-point bit cast needs opset 26.
 4. Export binary ONNX with `MLX::ONNX.graph_ir_to_onnx` or directly with
    `MLX::ONNX.export_onnx` (`external_data` options are available for large
    models).

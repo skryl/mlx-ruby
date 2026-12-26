@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <chrono>
 #include <cctype>
 #include <cmath>
@@ -17,19 +16,12 @@
 #include <fstream>
 #include <iomanip>
 #include <limits>
-#include <map>
-#include <numeric>
-#include <optional>
-#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <tuple>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
-#include <variant>
 #include <vector>
 
 #ifdef snprintf
@@ -50,9 +42,8 @@ namespace {
 
 // Ruby binding/front-end for IR capture and argument/source normalization.
 //
-// Heavyweight ONNX lowering, compatibility probing, and protobuf encoding live
-// in ir_core.{hpp,cpp}. This file keeps Ruby VALUE conversion, tracing
-// invocation decoding, and exception translation.
+// The pinned mlx-onnx library owns capture, lowering and serialization.
+// This file handles Ruby invocation, VALUE conversion and exception translation.
 
 // ============================================================================
 // Section: Binding State and Capture Types
@@ -62,9 +53,8 @@ static VALUE mONNX;
 static VALUE mONNXNative;
 static VALUE eOnnxNativeUnsupportedError = Qnil;
 
-constexpr int64_t kGraphIrVersion = mlx::onnx::kGraphIrVersion;
-
-using GraphTensorInfo = std::tuple<std::string, mx::Shape, mx::Dtype>;
+using mlx::onnx::ConstantFormat;
+using GraphIrExportTimingStats = mlx::onnx::IrCaptureStats;
 
 // Decoded Ruby invocation used by export entry points.
 struct GraphIrExportInvocation {
@@ -72,13 +62,6 @@ struct GraphIrExportInvocation {
   mx::Args args;
   mx::Kwargs kwargs;
   bool shapeless;
-};
-
-struct GraphIrExportTimingStats {
-  double export_function_ms = 0.0;
-  double constants_capture_ms = 0.0;
-  size_t constants_count = 0;
-  size_t constant_elements = 0;
 };
 
 // ============================================================================
@@ -167,534 +150,19 @@ static void emit_graph_ir_to_onnx_json_timing_line(
   emit_onnx_native_timing_line(out.str());
 }
 
-static std::string dtype_to_string(mx::Dtype dtype) {
-  std::ostringstream out;
-  out << dtype;
-  return out.str();
-}
-
-static void ruby_hash_set_cstr(VALUE hash, const char* key, VALUE value) {
-  rb_hash_aset(hash, rb_str_new_cstr(key), value);
-}
-
-// ============================================================================
-// Section: IR Export Capture and Trace Conversion
-// ============================================================================
-
 [[noreturn]] static void raise_onnx_native_exception(const std::exception& error);
-
-template <typename ValueAt>
-static OrderedJson capture_build_nested_json_array(
-    const mx::Shape& shape,
-    size_t dim,
-    size_t& flat_index,
-    ValueAt value_at) {
-  // Rebuild N-D JSON nesting from a flat buffer cursor.
-  if (dim == shape.size()) {
-    return value_at(flat_index++);
-  }
-
-  OrderedJson out = OrderedJson::array();
-  for (size_t i = 0; i < shape[dim]; ++i) {
-    out.push_back(capture_build_nested_json_array(shape, dim + 1, flat_index, value_at));
-  }
-  return out;
-}
-
-template <typename ValueAt>
-static OrderedJson capture_build_flat_json_array(size_t size, ValueAt value_at) {
-  OrderedJson out = OrderedJson::array();
-  for (size_t i = 0; i < size; ++i) {
-    out.push_back(value_at(i));
-  }
-  return out;
-}
-
-static OrderedJson capture_json_shape_from_mx_shape(const mx::Shape& shape) {
-  OrderedJson out = OrderedJson::array();
-  for (size_t dim : shape) {
-    out.push_back(dim);
-  }
-  return out;
-}
-
-// JSON numbers cannot represent non-finite values. Use protobuf JSON names
-// so graph round trips retain infinities (e.g. in causal masks) and NaNs.
-static OrderedJson capture_json_float(double value) {
-  if (std::isnan(value))
-    return "NaN";
-  if (std::isinf(value))
-    return value < 0 ? "-Infinity" : "Infinity";
-  return value;
-}
-
-static OrderedJson capture_json_scalar_from_array(const mx::array& array) {
-  // Scalar conversion preserves integer types and normalizes floats to JSON
-  // numbers (double) for stable serialization.
-  switch (array.dtype()) {
-    case mx::bool_:
-      return OrderedJson(array.item<bool>());
-    case mx::uint8:
-      return OrderedJson(array.item<uint8_t>());
-    case mx::uint16:
-      return OrderedJson(array.item<uint16_t>());
-    case mx::uint32:
-      return OrderedJson(array.item<uint32_t>());
-    case mx::uint64:
-      return OrderedJson(array.item<uint64_t>());
-    case mx::int8:
-      return OrderedJson(array.item<int8_t>());
-    case mx::int16:
-      return OrderedJson(array.item<int16_t>());
-    case mx::int32:
-      return OrderedJson(array.item<int32_t>());
-    case mx::int64:
-      return OrderedJson(array.item<int64_t>());
-    case mx::float16:
-      return capture_json_float(
-          static_cast<double>(array.item<mx::float16_t>()));
-    case mx::bfloat16:
-      return capture_json_float(
-          static_cast<double>(array.item<mx::bfloat16_t>()));
-    case mx::float32:
-      return capture_json_float(static_cast<double>(array.item<float>()));
-    case mx::float64:
-      return capture_json_float(array.item<double>());
-    default:
-      throw std::runtime_error("unsupported dtype for graph ir constant conversion");
-  }
-}
-
-static OrderedJson capture_constant_values(
-    const mx::array& source,
-    bool binary_weights) {
-  mx::array array = mx::contiguous(source, false, mx::Device::cpu);
-  // A dense weight matrix can have hundreds of millions of elements.
-  // For binary output, preserve the bytes (and any NaNs) without creating
-  // a JSON object for every scalar. JSON exports keep the nested values.
-  if (binary_weights && std::endian::native == std::endian::little &&
-      array.size() > 0 && mx::issubdtype(array.dtype(), mx::floating)) {
-    // The adapter normalizes bfloat16 initializers to float32.
-    if (array.dtype() == mx::bfloat16)
-      array = mx::astype(array, mx::float32, mx::Device::cpu);
-    array.eval();
-    const auto* start = array.data<uint8_t>();
-    return OrderedJson::binary(
-        std::vector<uint8_t>(start, start + array.nbytes()));
-  }
-  if (array.ndim() == 0) {
-    array.eval();
-    return capture_json_scalar_from_array(array);
-  }
-
-  if (array.ndim() == 1) {
-    array.eval();
-    const size_t size = array.size();
-    switch (array.dtype()) {
-      case mx::bool_: {
-        const bool* data = array.data<bool>();
-        return capture_build_flat_json_array(size, [&](size_t i) { return OrderedJson(data[i]); });
-      }
-      case mx::uint8: {
-        const uint8_t* data = array.data<uint8_t>();
-        return capture_build_flat_json_array(size, [&](size_t i) { return OrderedJson(data[i]); });
-      }
-      case mx::uint16: {
-        const uint16_t* data = array.data<uint16_t>();
-        return capture_build_flat_json_array(size, [&](size_t i) { return OrderedJson(data[i]); });
-      }
-      case mx::uint32: {
-        const uint32_t* data = array.data<uint32_t>();
-        return capture_build_flat_json_array(size, [&](size_t i) { return OrderedJson(data[i]); });
-      }
-      case mx::uint64: {
-        const uint64_t* data = array.data<uint64_t>();
-        return capture_build_flat_json_array(size, [&](size_t i) { return OrderedJson(data[i]); });
-      }
-      case mx::int8: {
-        const int8_t* data = array.data<int8_t>();
-        return capture_build_flat_json_array(size, [&](size_t i) { return OrderedJson(data[i]); });
-      }
-      case mx::int16: {
-        const int16_t* data = array.data<int16_t>();
-        return capture_build_flat_json_array(size, [&](size_t i) { return OrderedJson(data[i]); });
-      }
-      case mx::int32: {
-        const int32_t* data = array.data<int32_t>();
-        return capture_build_flat_json_array(size, [&](size_t i) { return OrderedJson(data[i]); });
-      }
-      case mx::int64: {
-        const int64_t* data = array.data<int64_t>();
-        return capture_build_flat_json_array(size, [&](size_t i) { return OrderedJson(data[i]); });
-      }
-      case mx::float16: {
-        const mx::float16_t* data = array.data<mx::float16_t>();
-        return capture_build_flat_json_array(size, [&](size_t i) {
-          return capture_json_float(static_cast<double>(data[i]));
-        });
-      }
-      case mx::bfloat16: {
-        const mx::bfloat16_t* data = array.data<mx::bfloat16_t>();
-        return capture_build_flat_json_array(size, [&](size_t i) {
-          return capture_json_float(static_cast<double>(data[i]));
-        });
-      }
-      case mx::float32: {
-        const float* data = array.data<float>();
-        return capture_build_flat_json_array(size, [&](size_t i) {
-          return capture_json_float(static_cast<double>(data[i]));
-        });
-      }
-      case mx::float64: {
-        const double* data = array.data<double>();
-        return capture_build_flat_json_array(
-            size, [&](size_t i) { return capture_json_float(data[i]); });
-      }
-      default:
-        throw std::runtime_error("unsupported dtype for graph ir constant conversion");
-    }
-  }
-
-  const mx::Shape shape = array.shape();
-  mx::array flat = mx::reshape(array, mx::Shape{static_cast<mx::ShapeElem>(array.size())});
-  flat.eval();
-
-  size_t idx = 0;
-  switch (flat.dtype()) {
-    case mx::bool_: {
-      const bool* data = flat.data<bool>();
-      return capture_build_nested_json_array(shape, 0, idx, [&](size_t i) { return OrderedJson(data[i]); });
-    }
-    case mx::uint8: {
-      const uint8_t* data = flat.data<uint8_t>();
-      return capture_build_nested_json_array(shape, 0, idx, [&](size_t i) { return OrderedJson(data[i]); });
-    }
-    case mx::uint16: {
-      const uint16_t* data = flat.data<uint16_t>();
-      return capture_build_nested_json_array(shape, 0, idx, [&](size_t i) { return OrderedJson(data[i]); });
-    }
-    case mx::uint32: {
-      const uint32_t* data = flat.data<uint32_t>();
-      return capture_build_nested_json_array(shape, 0, idx, [&](size_t i) { return OrderedJson(data[i]); });
-    }
-    case mx::uint64: {
-      const uint64_t* data = flat.data<uint64_t>();
-      return capture_build_nested_json_array(shape, 0, idx, [&](size_t i) { return OrderedJson(data[i]); });
-    }
-    case mx::int8: {
-      const int8_t* data = flat.data<int8_t>();
-      return capture_build_nested_json_array(shape, 0, idx, [&](size_t i) { return OrderedJson(data[i]); });
-    }
-    case mx::int16: {
-      const int16_t* data = flat.data<int16_t>();
-      return capture_build_nested_json_array(shape, 0, idx, [&](size_t i) { return OrderedJson(data[i]); });
-    }
-    case mx::int32: {
-      const int32_t* data = flat.data<int32_t>();
-      return capture_build_nested_json_array(shape, 0, idx, [&](size_t i) { return OrderedJson(data[i]); });
-    }
-    case mx::int64: {
-      const int64_t* data = flat.data<int64_t>();
-      return capture_build_nested_json_array(shape, 0, idx, [&](size_t i) { return OrderedJson(data[i]); });
-    }
-    case mx::float16: {
-      const mx::float16_t* data = flat.data<mx::float16_t>();
-      return capture_build_nested_json_array(shape, 0, idx, [&](size_t i) {
-        return capture_json_float(static_cast<double>(data[i]));
-      });
-    }
-    case mx::bfloat16: {
-      const mx::bfloat16_t* data = flat.data<mx::bfloat16_t>();
-      return capture_build_nested_json_array(shape, 0, idx, [&](size_t i) {
-        return capture_json_float(static_cast<double>(data[i]));
-      });
-    }
-    case mx::float32: {
-      const float* data = flat.data<float>();
-      return capture_build_nested_json_array(shape, 0, idx, [&](size_t i) {
-        return capture_json_float(static_cast<double>(data[i]));
-      });
-    }
-    case mx::float64: {
-      const double* data = flat.data<double>();
-      return capture_build_nested_json_array(
-          shape, 0, idx, [&](size_t i) { return capture_json_float(data[i]); });
-    }
-    default:
-      throw std::runtime_error("unsupported dtype for graph ir constant conversion");
-  }
-}
-
-static OrderedJson capture_json_tensor_info_from_graph_tensor(const GraphTensorInfo& info) {
-  OrderedJson out = OrderedJson::object();
-  out["name"] = std::get<0>(info);
-  out["shape"] = capture_json_shape_from_mx_shape(std::get<1>(info));
-  out["dtype"] = dtype_to_string(std::get<2>(info));
-  return out;
-}
-
-static OrderedJson capture_json_tensor_infos_from_graph_tensors(const std::vector<GraphTensorInfo>& infos) {
-  OrderedJson out = OrderedJson::array();
-  for (const auto& info : infos) {
-    out.push_back(capture_json_tensor_info_from_graph_tensor(info));
-  }
-  return out;
-}
-
-static OrderedJson capture_json_tensor_names_from_graph_tensors(const std::vector<GraphTensorInfo>& infos) {
-  OrderedJson out = OrderedJson::array();
-  for (const auto& info : infos) {
-    out.push_back(std::get<0>(info));
-  }
-  return out;
-}
-
-static OrderedJson capture_json_state_value_from_mx_state(const mx::StateT& value) {
-  // Export callback state arguments use a tagged variant; serialize every
-  // supported alternative into JSON values consumed by lowering.
-  if (std::holds_alternative<bool>(value)) {
-    return OrderedJson(std::get<bool>(value));
-  }
-  if (std::holds_alternative<int>(value)) {
-    return OrderedJson(std::get<int>(value));
-  }
-  if (std::holds_alternative<size_t>(value)) {
-    return OrderedJson(std::get<size_t>(value));
-  }
-  if (std::holds_alternative<float>(value)) {
-    return OrderedJson(static_cast<double>(std::get<float>(value)));
-  }
-  if (std::holds_alternative<double>(value)) {
-    return OrderedJson(std::get<double>(value));
-  }
-  if (std::holds_alternative<mx::Dtype>(value)) {
-    return OrderedJson(dtype_to_string(std::get<mx::Dtype>(value)));
-  }
-  if (std::holds_alternative<mx::Shape>(value)) {
-    return capture_json_shape_from_mx_shape(std::get<mx::Shape>(value));
-  }
-  if (std::holds_alternative<mx::Strides>(value)) {
-    OrderedJson out = OrderedJson::array();
-    const auto& strides = std::get<mx::Strides>(value);
-    for (auto stride : strides) {
-      out.push_back(static_cast<long long>(stride));
-    }
-    return out;
-  }
-  if (std::holds_alternative<std::vector<int>>(value)) {
-    OrderedJson out = OrderedJson::array();
-    const auto& values = std::get<std::vector<int>>(value);
-    for (int item : values) {
-      out.push_back(item);
-    }
-    return out;
-  }
-  if (std::holds_alternative<std::vector<size_t>>(value)) {
-    OrderedJson out = OrderedJson::array();
-    const auto& values = std::get<std::vector<size_t>>(value);
-    for (size_t item : values) {
-      out.push_back(item);
-    }
-    return out;
-  }
-  if (std::holds_alternative<std::vector<std::tuple<bool, bool, bool>>>(value)) {
-    OrderedJson out = OrderedJson::array();
-    const auto& tuples = std::get<std::vector<std::tuple<bool, bool, bool>>>(value);
-    for (const auto& item : tuples) {
-      out.push_back(OrderedJson::array({std::get<0>(item), std::get<1>(item), std::get<2>(item)}));
-    }
-    return out;
-  }
-  if (std::holds_alternative<std::vector<std::variant<bool, int, float>>>(value)) {
-    OrderedJson out = OrderedJson::array();
-    const auto& vars = std::get<std::vector<std::variant<bool, int, float>>>(value);
-    for (const auto& item : vars) {
-      if (std::holds_alternative<bool>(item)) {
-        out.push_back(std::get<bool>(item));
-      } else if (std::holds_alternative<int>(item)) {
-        out.push_back(std::get<int>(item));
-      } else {
-        out.push_back(static_cast<double>(std::get<float>(item)));
-      }
-    }
-    return out;
-  }
-  if (std::holds_alternative<std::optional<float>>(value)) {
-    const auto& opt = std::get<std::optional<float>>(value);
-    if (!opt.has_value()) {
-      return nullptr;
-    }
-    return OrderedJson(static_cast<double>(opt.value()));
-  }
-  return OrderedJson(std::get<std::string>(value));
-}
-
-static OrderedJson capture_json_state_values_from_mx_states(const std::vector<mx::StateT>& values) {
-  OrderedJson out = OrderedJson::array();
-  for (const auto& value : values) {
-    out.push_back(capture_json_state_value_from_mx_state(value));
-  }
-  return out;
-}
-
-template <typename T>
-static const T* export_callback_field(
-    const mx::ExportCallbackInput& data,
-    const std::string& key) {
-  // Callback records are heterogenous key/value pairs; this helper combines
-  // key lookup and variant type-check in one place.
-  for (const auto& [candidate_key, candidate_value] : data) {
-    if (candidate_key == key && std::holds_alternative<T>(candidate_value)) {
-      return &std::get<T>(candidate_value);
-    }
-  }
-  return nullptr;
-}
 
 static OrderedJson export_ir_payload(
     const GraphIrExportInvocation& invocation,
     GraphIrExportTimingStats* timing_stats = nullptr,
-    bool binary_weights = false) {
-  // Single capture pass: collect graph metadata and primitive nodes from
-  // export_function callback records and normalize them into IR JSON.
-  OrderedJson graph_inputs = OrderedJson::array();
-  OrderedJson keyword_inputs = OrderedJson::array();
-  OrderedJson graph_outputs = OrderedJson::array();
-  OrderedJson graph_constants = OrderedJson::array();
-  OrderedJson graph_nodes = OrderedJson::array();
-
-  const auto trace_started_at = std::chrono::steady_clock::now();
-  mx::export_function(
-      [&graph_inputs,
-       &keyword_inputs,
-       &graph_outputs,
-       &graph_constants,
-       &graph_nodes,
-       timing_stats,
-       binary_weights](const mx::ExportCallbackInput& data) {
-        // Record schema comes from mlx::export_function "type" discriminator.
-        const auto* record_type = export_callback_field<std::string>(data, "type");
-        if (record_type == nullptr) {
-          return;
-        }
-
-        if (*record_type == "inputs") {
-          const auto* inputs = export_callback_field<std::vector<GraphTensorInfo>>(data, "inputs");
-          if (inputs != nullptr) {
-            graph_inputs = capture_json_tensor_infos_from_graph_tensors(*inputs);
-          }
-          return;
-        }
-
-        if (*record_type == "keyword_inputs") {
-          const auto* keywords =
-              export_callback_field<std::vector<std::pair<std::string, std::string>>>(
-                  data,
-                  "keywords");
-          if (keywords != nullptr) {
-            keyword_inputs = OrderedJson::array();
-            for (const auto& [name, tensor] : *keywords) {
-              OrderedJson entry = OrderedJson::object();
-              entry["name"] = name;
-              entry["tensor"] = tensor;
-              keyword_inputs.push_back(std::move(entry));
-            }
-          }
-          return;
-        }
-
-        if (*record_type == "outputs") {
-          const auto* outputs = export_callback_field<std::vector<GraphTensorInfo>>(data, "outputs");
-          if (outputs != nullptr) {
-            graph_outputs = capture_json_tensor_infos_from_graph_tensors(*outputs);
-          }
-          return;
-        }
-
-        if (*record_type == "constants") {
-          const auto* constants =
-              export_callback_field<std::vector<std::pair<std::string, mx::array>>>(
-                  data,
-                  "constants");
-          if (constants != nullptr) {
-            graph_constants = OrderedJson::array();
-            if (timing_stats != nullptr) {
-              timing_stats->constants_count += constants->size();
-            }
-            for (const auto& [name, arr] : *constants) {
-              // Constant payloads are embedded by value so that ONNX export can
-              // be run later without re-tracing.
-              OrderedJson entry = OrderedJson::object();
-              entry["name"] = name;
-              entry["shape"] = capture_json_shape_from_mx_shape(arr.shape());
-              entry["dtype"] = dtype_to_string(arr.dtype());
-              if (timing_stats != nullptr) {
-                timing_stats->constant_elements += static_cast<size_t>(arr.size());
-                const auto capture_started_at = std::chrono::steady_clock::now();
-                entry["values"] = capture_constant_values(arr, binary_weights);
-                timing_stats->constants_capture_ms += elapsed_millis(capture_started_at);
-              } else {
-                entry["values"] = capture_constant_values(arr, binary_weights);
-              }
-              graph_constants.push_back(std::move(entry));
-            }
-          }
-          return;
-        }
-
-        if (*record_type != "primitive") {
-          return;
-        }
-
-        const auto* op_name = export_callback_field<std::string>(data, "name");
-        if (op_name == nullptr) {
-          return;
-        }
-
-        OrderedJson node = OrderedJson::object();
-        node["op"] = *op_name;
-
-        OrderedJson node_inputs = OrderedJson::array();
-        const auto* node_input_infos = export_callback_field<std::vector<GraphTensorInfo>>(data, "inputs");
-        if (node_input_infos != nullptr) {
-          node_inputs = capture_json_tensor_names_from_graph_tensors(*node_input_infos);
-        }
-        node["inputs"] = std::move(node_inputs);
-
-        OrderedJson node_outputs = OrderedJson::array();
-        const auto* node_output_infos =
-            export_callback_field<std::vector<GraphTensorInfo>>(data, "outputs");
-        if (node_output_infos != nullptr) {
-          node_outputs = capture_json_tensor_names_from_graph_tensors(*node_output_infos);
-        }
-        node["outputs"] = std::move(node_outputs);
-
-        OrderedJson node_arguments = OrderedJson::array();
-        const auto* arguments = export_callback_field<std::vector<mx::StateT>>(data, "arguments");
-        if (arguments != nullptr) {
-          node_arguments = capture_json_state_values_from_mx_states(*arguments);
-        }
-        node["arguments"] = std::move(node_arguments);
-
-        graph_nodes.push_back(std::move(node));
-      },
+    ConstantFormat format = ConstantFormat::Json) {
+  return mlx::onnx::export_ir_payload(
       onnx_args_kwargs_function_from_callable(invocation.fun),
       invocation.args,
       invocation.kwargs,
-      invocation.shapeless);
-  if (timing_stats != nullptr) {
-    timing_stats->export_function_ms += elapsed_millis(trace_started_at);
-  }
-
-  OrderedJson payload = OrderedJson::object();
-  payload["ir_version"] = 1;
-  payload["shapeless"] = invocation.shapeless;
-  payload["inputs"] = std::move(graph_inputs);
-  payload["keyword_inputs"] = std::move(keyword_inputs);
-  payload["outputs"] = std::move(graph_outputs);
-  payload["constants"] = std::move(graph_constants);
-  payload["nodes"] = std::move(graph_nodes);
-  return payload;
+      invocation.shapeless,
+      format,
+      timing_stats);
 }
 
 // ============================================================================
@@ -1072,9 +540,9 @@ static VALUE graph_ir_to_onnx_json_from_source(VALUE ir_source, VALUE opset, VAL
   return ruby_string_from_std(content);
 }
 
-static VALUE graph_ir_compatibility_report_json_from_source(VALUE ir_source) {
+static VALUE graph_ir_compatibility_report_json_from_source(VALUE ir_source, int64_t opset) {
   const auto payload = parse_ir_source_payload(ir_source);
-  const auto report = mlx::onnx::ir_compatibility_report_payload(payload);
+  const auto report = mlx::onnx::ir_compatibility_report_payload(payload, opset);
   return ruby_string_from_std(report.dump());
 }
 
@@ -1136,7 +604,7 @@ static ParsedExportPayload parse_and_export_payload_from_structured_args(
     VALUE shapeless,
     const char* method_name,
     GraphIrExportTimingStats* timing_stats = nullptr,
-    bool binary_weights = false) {
+    ConstantFormat format = ConstantFormat::Json) {
   ParsedExportPayload out;
   out.invocation = parse_ir_export_invocation_from_structured_args(
       fun,
@@ -1144,7 +612,7 @@ static ParsedExportPayload parse_and_export_payload_from_structured_args(
       kwargs_hash,
       shapeless,
       method_name);
-  out.payload = export_ir_payload(out.invocation, timing_stats, binary_weights);
+  out.payload = export_ir_payload(out.invocation, timing_stats, format);
   return out;
 }
 
@@ -1280,22 +748,19 @@ static VALUE onnx_native_export_onnx_json(
   }
 }
 
-static VALUE onnx_native_export_onnx_compatibility_report(
-    VALUE,
-    VALUE fun,
-    VALUE args_array,
-    VALUE kwargs_hash,
-    VALUE shapeless) {
+static VALUE onnx_native_export_onnx_compatibility_report(int argc, VALUE* argv, VALUE) {
+  rb_check_arity(argc, 4, 5);
   try {
+    const int64_t opset = argc == 5 ? normalize_positive_integer(argv[4], "opset") : 18;
     auto exported = parse_and_export_payload_from_structured_args(
-        fun,
-        args_array,
-        kwargs_hash,
-        shapeless,
-        "native_export_onnx_compatibility_report");
-    const auto report =
-        mlx::onnx::ir_compatibility_report_payload(
-            exported.payload);
+        argv[0],
+        argv[1],
+        argv[2],
+        argv[3],
+        "native_export_onnx_compatibility_report",
+        nullptr,
+        ConstantFormat::Metadata);
+    const auto report = mlx::onnx::ir_compatibility_report_payload(exported.payload, opset);
     return ruby_value_from_ordered_json(report);
   } catch (const std::exception& error) {
     raise_onnx_native_exception(error);
@@ -1329,7 +794,7 @@ static VALUE onnx_native_export_onnx(
         shapeless,
         "native_export_onnx",
         nullptr,
-        /* binary_weights= */ true);
+        ConstantFormat::Binary);
     const auto opset_int = normalize_positive_integer(opset, "opset");
     const auto model_name_str = non_empty_model_name(model_name);
 
@@ -1368,9 +833,11 @@ static VALUE onnx_native_graph_ir_to_onnx(
   }
 }
 
-static VALUE onnx_native_graph_ir_compatibility_report_json(VALUE, VALUE ir_source) {
+static VALUE onnx_native_graph_ir_compatibility_report_json(int argc, VALUE* argv, VALUE) {
+  rb_check_arity(argc, 1, 2);
   try {
-    return graph_ir_compatibility_report_json_from_source(ir_source);
+    const int64_t opset = argc == 2 ? normalize_positive_integer(argv[1], "opset") : 18;
+    return graph_ir_compatibility_report_json_from_source(argv[0], opset);
   } catch (const std::exception& error) {
     raise_onnx_native_exception(error);
     return Qnil;
@@ -1418,7 +885,7 @@ extern "C" void init_onnx_native_bindings(VALUE mMLX) {
       mONNXNative,
       "export_onnx_compatibility_report",
       RUBY_METHOD_FUNC(onnx_native_export_onnx_compatibility_report),
-      4);
+      -1);
   rb_define_singleton_method(
       mONNXNative,
       "export_onnx",
@@ -1428,5 +895,5 @@ extern "C" void init_onnx_native_bindings(VALUE mMLX) {
       mONNXNative,
       "ir_compatibility_report_json",
       RUBY_METHOD_FUNC(onnx_native_graph_ir_compatibility_report_json),
-      1);
+      -1);
 }

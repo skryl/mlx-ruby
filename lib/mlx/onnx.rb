@@ -75,17 +75,14 @@ module MLX
       end
     end
 
-    def export_onnx_compatibility_report(fun, *extras, shapeless: false, **trace_kwargs)
+    def export_onnx_compatibility_report(fun, *extras, shapeless: false, opset: 18, **trace_kwargs)
       ensure_native_graph_ir!
       assert_boolean!(shapeless, "shapeless")
       native_fun, native_extras, _positional_count, _keyword_names =
         prepare_trace_invocation_without_native_kwargs(fun, extras, trace_kwargs)
-      report = MLX::ONNX::Native.export_onnx_compatibility_report(
-        native_fun,
-        native_extras,
-        {},
-        shapeless
-      )
+      arguments = [native_fun, native_extras, {}, shapeless]
+      arguments << opset unless opset.eql?(18)
+      report = MLX::ONNX::Native.export_onnx_compatibility_report(*arguments)
       unless report.is_a?(Hash)
         raise TypeError, "MLX::ONNX::Native.export_onnx_compatibility_report must return Hash payload"
       end

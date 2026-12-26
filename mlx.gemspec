@@ -24,7 +24,7 @@ Gem::Specification.new do |spec|
       "lib/mlx-onnx/**/*",
       "ext/mlx/include/dlpack/LICENSE",
       "ext/mlx/**/*.{rb,c,cc,cpp,cxx,h,hpp,hh}",
-      "ext/mlx-onnx/**/*.{rb,c,cc,cpp,cxx,h,hpp,hh,patch}",
+      "ext/mlx-onnx/**/*.{rb,c,cc,cpp,cxx,h,hpp,hh}",
       "submodules/mlx/CMakeLists.txt",
       "submodules/mlx/LICENSE",
       "submodules/mlx/mlx.pc.in",

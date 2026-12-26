@@ -2,11 +2,9 @@
 
 require "etc"
 require "fileutils"
-require "mkmf"
 require "open3"
 require "pathname"
 require "rbconfig"
-require "tmpdir"
 
 def run_or_abort(*cmd, chdir:)
   puts ">> #{cmd.join(' ')}"
@@ -36,7 +34,7 @@ end
 def mlx_revision_pinned_by_mlx_onnx(mlx_onnx_root)
   return nil unless Dir.exist?(mlx_onnx_root)
 
-  stdout, status = Open3.capture2("git", "-C", mlx_onnx_root, "submodule", "status", "--", "mlx")
+  stdout, status = Open3.capture2("git", "-C", mlx_onnx_root, "submodule", "status", "--cached", "--", "mlx")
   return nil unless status.success?
 
   line = stdout.lines.first.to_s.strip
@@ -60,9 +58,6 @@ def enforce_mlx_onnx_compatibility!(mlx_root:, mlx_onnx_root:)
 
   return if workspace_mlx_revision.nil? || pinned_mlx_revision.nil?
   return if workspace_mlx_revision == pinned_mlx_revision
-  # This adapter supports the external MLX 0.33.0 runtime as well as its bundled version.
-  return if workspace_mlx_revision == "e3bfb83227c593f289824ee011d1e13e1f44ceb7" &&
-            pinned_mlx_revision == "d4c81062ad0dacd8ea7afaf09311997956a56911"
 
   abort(<<~MSG)
     mlx/mlx-onnx revision mismatch detected.
@@ -71,27 +66,6 @@ def enforce_mlx_onnx_compatibility!(mlx_root:, mlx_onnx_root:)
     Run:
       git submodule update --init --recursive submodules/mlx submodules/mlx-onnx
   MSG
-end
-
-# The pinned ONNX adapter predates deferred FileWriter.open and NotEqual.
-# Keep its checkout clean and preserve timestamps for incremental CMake builds.
-def prepare_onnx_sources(root, output)
-  patch = File.expand_path("../mlx-onnx/mlx-0.33.patch", __dir__)
-  Dir.mktmpdir("mlx-onnx") do |temp|
-    %w[CMakeLists.txt include src].each { |entry| FileUtils.cp_r(File.join(root, entry), temp) }
-    run_or_abort("patch", "-s", "-p1", "-i", patch, chdir: temp)
-    Dir.glob("**/*", base: temp).each do |path|
-      source = File.join(temp, path)
-      next unless File.file?(source)
-
-      dest = File.join(output, path)
-      next if File.file?(dest) && FileUtils.compare_file(source, dest)
-
-      FileUtils.mkdir_p(File.dirname(dest))
-      FileUtils.cp(source, dest)
-    end
-  end
-  output
 end
 
 def rpath_flag(path)
@@ -209,7 +183,7 @@ ext_root = File.expand_path(__dir__)
 ext_onnx_root = File.join(repo_root, "ext", "mlx-onnx")
 build_root = File.join(ext_root, "build")
 mlx_build_dir = File.join(build_root, "mlx")
-mlx_onnx_build_dir = File.join(build_root, "mlx-onnx-0.33")
+mlx_onnx_build_dir = File.join(build_root, "mlx-onnx")
 mlx_install_dir = File.join(build_root, "install")
 jobs = [Integer(ENV.fetch("CMAKE_BUILD_PARALLEL_LEVEL", Etc.nprocessors)), 1].max
 
@@ -218,6 +192,8 @@ if ENV["MLX_EXTCONF_VALIDATE_ONLY"] == "1"
   puts "mlx-onnx compatibility check passed"
   exit 0
 end
+
+require "mkmf"
 
 FileUtils.mkdir_p(mlx_build_dir)
 
@@ -280,7 +256,7 @@ lib_dir = File.join(mlx_install_dir, "lib")
 cmake_onnx_configure = [
   "cmake",
   "-S",
-  prepare_onnx_sources(mlx_onnx_root, File.join(build_root, "mlx-onnx-src")),
+  mlx_onnx_root,
   "-B",
   mlx_onnx_build_dir,
   "-DCMAKE_BUILD_TYPE=Release",

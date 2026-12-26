@@ -9,8 +9,8 @@ Ruby Installation
 -------------------
 
 The gem compiles MLX and the Ruby extension during installation. Use Ruby
-3.3 or newer with development headers, a C++20 compiler, CMake 3.25 or newer,
-``make``, and ``patch``. Install the dependencies for your platform below,
+3.3 or newer with development headers, a C++20 compiler, CMake 3.25 or newer
+and ``make``. Install the dependencies for your platform below,
 then run
 
 .. code-block:: shell
@@ -43,7 +43,7 @@ For a CPU build on Ubuntu 24.04, install the following packages.
 .. code-block:: shell
 
     sudo apt-get update
-    sudo apt-get install build-essential cmake patch libopenblas-dev liblapacke-dev
+    sudo apt-get install build-essential cmake libopenblas-dev liblapacke-dev
 
 For a CUDA build, first install the CUDA toolkit and cuDNN development
 libraries as described below. Set ``MLX_BUILD_CUDA=ON`` during installation.

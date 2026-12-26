@@ -12,16 +12,23 @@ class Phase287ExportOnnxRuntimeParityTest < Minitest::Test
     import sys
 
     import numpy as np
+    import onnx
     import onnxruntime as ort
 
     model_path = sys.argv[1]
     feeds = json.loads(sys.argv[2])
 
+    onnx.checker.check_model(model_path, full_check=True)
+    model = onnx.load(model_path, load_external_data=False)
+    input_types = {
+      item.name: onnx.helper.tensor_dtype_to_np_dtype(item.type.tensor_type.elem_type)
+      for item in model.graph.input
+    }
     session = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
     runtime_inputs = {}
     for inp in session.get_inputs():
       value = feeds[inp.name]
-      runtime_inputs[inp.name] = np.array(value, dtype=np.float32)
+      runtime_inputs[inp.name] = np.array(value, dtype=input_types[inp.name])
 
     outputs = session.run(None, runtime_inputs)
     print(json.dumps([out.tolist() for out in outputs]))
@@ -124,6 +131,84 @@ class Phase287ExportOnnxRuntimeParityTest < Minitest::Test
         assert_nested_close [[11.25, 1.25]], result.first
       end
     end
+  end
+
+  def test_mlx_033_arithmetic_and_search
+    mx = MLX::Core
+    x = mx.array([-4.0, -0.0, 0.0, 2.0, 3.0])
+    y = mx.array([-2.0, 0.0, 4.0])
+    fun = lambda do |a, b|
+      [mx.floor_divide(a, 3.0), mx.signbit(a), mx.searchsorted(a, b, side: :right)]
+    end
+
+    report = MLX::ONNX.export_onnx_compatibility_report(fun, x, y)
+    assert_empty report.fetch("unsupported_ops")
+    payload = MLX::ONNX.export_graph_ir(fun, x, y)
+    names = payload.fetch("inputs").map { |tensor| tensor.fetch("name") }
+    feeds = names.zip([x.to_a, y.to_a]).to_h
+    assert_equal fun.call(x, y).map(&:to_a), run_exported_onnx(payload, feeds)
+  end
+
+  def test_unique_preserves_integer_outputs
+    mx = MLX::Core
+    x = mx.array([3, 1, 3, 2])
+    fun = lambda do |a|
+      mx.unique(a, size: 4, return_counts: true, return_index: true, return_inverse: true, fill_value: -1)
+    end
+    payload = MLX::ONNX.export_graph_ir(fun, x)
+    feeds = { payload.fetch("inputs").first.fetch("name") => x.to_a }
+    assert_equal fun.call(x).map(&:to_a), run_exported_onnx(payload, feeds)
+  end
+
+  def test_keyed_random_export_uses_the_runtime_key
+    random = MLX::Core::Random
+    fun = ->(key) { random.uniform(shape: [5], key: key) }
+    payload = MLX::ONNX.export_graph_ir(fun, random.key(42))
+    key = random.key(7)
+    feeds = { payload.fetch("inputs").first.fetch("name") => key.to_a }
+    assert_equal fun.call(key).to_a, run_exported_onnx(payload, feeds).first
+  end
+
+  def test_grouped_matrix_product_with_an_empty_group
+    mx = MLX::Core
+    x = mx.arange(12).reshape(4, 3).astype(mx.float32)
+    w = mx.ones([3, 2])
+    weights = mx.stack([w, w * 2, -w])
+    mx.eval(weights)
+    trace = ->(a, offsets) { mx.grouped_mm(a, weights, token_offsets: offsets) }
+    graph = MLX::ONNX.export_graph_ir(trace, x, mx.array([0, 1, 3]))
+    inputs = graph.fetch("inputs").map { |item| item.fetch("name") }
+    feeds = inputs.zip([x.to_a, [0, 2, 2]]).to_h
+    expected = [[3, 3], [12, 12], [-21, -21], [-30, -30]]
+    assert_nested_close expected, run_exported_onnx(graph, feeds).first
+  end
+
+  def test_gather_qqmm_with_packed_weights
+    mx = MLX::Core
+    x = mx.ones([1, 1, 32])
+    w = mx.ones([32, 32])
+    packed, scales = mx.quantize(mx.stack([w, -w]), mode: "mxfp8")
+    mx.eval(packed, scales)
+    trace = lambda do |a, indices|
+      mx.gather_qqmm(a, packed, scales, rhs_indices: indices, mode: "mxfp8")
+    end
+    graph = MLX::ONNX.export_graph_ir(trace, x, mx.array([0, 1]))
+    names = graph.fetch("inputs").map { |item| item.fetch("name") }
+    feeds = names.zip([x.to_a, [1, 0]]).to_h
+    assert_nested_close [[[-32.0] * 32], [[32.0] * 32]], run_exported_onnx(graph, feeds).first
+  end
+
+  def test_one_bit_quantization_and_inferred_unflatten
+    mx = MLX::Core
+    x = mx.arange(64).reshape(2, 32).astype(mx.float32)
+    trace = lambda do |a|
+      packed, scales, biases = mx.quantize(a, group_size: 32, bits: 1)
+      y = mx.quantized_matmul(a, packed, scales, biases, group_size: 32, bits: 1)
+      mx.unflatten(y, -1, [1, -1])
+    end
+    graph = MLX::ONNX.export_graph_ir(trace, x)
+    feeds = { graph.fetch("inputs").first.fetch("name") => x.to_a }
+    assert_nested_close trace.call(x).to_a, run_exported_onnx(graph, feeds).first
   end
 
   private
