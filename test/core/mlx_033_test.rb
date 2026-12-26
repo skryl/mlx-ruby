@@ -29,6 +29,22 @@ class Mlx033Test < Minitest::Test
     assert_raises(ArgumentError) { M.ones([-1, 3]) }
   end
 
+  def test_dtype_categories_and_constants
+    assert M.issubdtype(M.complex64, M.complexfloating)
+    assert M.issubdtype(M.complex64, M.inexact)
+    assert M.issubdtype(M.bfloat16, M.floating)
+    assert M.issubdtype(M.int16, M.signedinteger)
+    assert M.issubdtype(M.uint16, M.unsignedinteger)
+    assert M.issubdtype(M.uint64, M.number)
+    assert M.issubdtype(M.bool_, M.generic)
+    refute M.issubdtype(M.int8, M.inexact)
+    refute M.issubdtype(M.uint8, M.signedinteger)
+    assert_equal Math::PI, M.pi
+    assert_in_delta 0.5772156649015329, M.euler_gamma, 1e-15
+    assert_nil M.newaxis
+    assert_equal [1, 4], @x[M.newaxis].shape
+  end
+
   def test_array_api_and_copy_contract
     assert_equal "0.33.0", M.__version__
     assert_equal "2025.12", M.__array_api_version__
@@ -125,6 +141,56 @@ class Mlx033Test < Minitest::Test
     assert_equal [5, 25], M::Linalg.vecdot(@a, @a).to_a
     assert_equal [1, 4], M::Linalg.diagonal(@a).to_a
     assert_equal 5, M::Linalg.trace(@a).item
+  end
+
+  def test_compiled_random_state_follows_the_calling_thread
+    random = M::Random
+    state = random.state
+    parent_key = state.first
+    assert_equal 1, state.length
+    assert_equal [parent_key], state.to_a
+    assert_same parent_key, state[-1]
+    assert_raises(IndexError) { state[1] }
+
+    [state, [{ unused: M.array(0.0) }, state]].each do |captured|
+      sample = M.compile(-> { random.uniform(shape: [10]) }, inputs: captured, outputs: captured)
+      worker_state, a, b, c, d, reset = Thread.new do
+        samples = M.stream(M.cpu) do
+          [42, nil, 42, 1234].map do |seed|
+            random.seed(seed) if seed
+            sample.call.to_a
+          end
+        end
+        key = random.state.first
+        M.clear_streams
+        [random.state, *samples, !key.equal?(random.state.first)]
+      end.value
+      assert_same state, worker_state
+      refute_equal a, b
+      assert_equal a, c
+      refute_equal a, d
+      assert reset
+      assert_same parent_key, state.first
+    end
+  end
+
+  def test_random_state_alongside_other_captured_outputs
+    saved = M::Random.state.dup
+    counter = { value: M.array(0) }
+    state = [counter, M::Random.state]
+    step = M.compile(lambda {
+      counter[:value] += 1
+      M::Random.uniform(shape: [2])
+    }, inputs: state, outputs: state)
+    3.times { step.call }
+    M.eval(state)
+    assert_equal 3, counter[:value].item
+    bytes = M.get_array_buffer_size(M::Random.state[0])
+    assert_operator bytes, :>, 0
+    assert_equal bytes, M.get_array_buffer_size(nested: [M::Random.state])
+    assert_equal bytes + M.get_array_buffer_size(counter), M.get_array_buffer_size(state)
+  ensure
+    M::Random.state.replace(saved)
   end
 
   def test_random_state_and_explicit_key

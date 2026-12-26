@@ -1130,18 +1130,19 @@ module MLX
       # example an optimizer or the random key) keeps its identity.
       def capture_slots(tree, slots = [])
         return slots if tree.nil?
+        return slots << [tree, 0] if tree.is_a?(RandomState)
 
         tree = tree.state if tree.is_a?(MLX::NN::Module)
         keys = case tree
         when ::Hash then tree.each_key
         when ::Array then tree.each_index
         when ::Struct then tree.members
-        else raise ArgumentError, "compiled state must be an array, hash, mutable struct or module"
+        else raise ArgumentError, "compiled state must be an array, hash, mutable struct, module or random state"
         end
         keys.each do |key|
           case (item = tree[key])
           when MLX::Core::Array then slots << [tree, key]
-          when ::Array, ::Hash, ::Struct, MLX::NN::Module then capture_slots(item, slots)
+          when ::Array, ::Hash, ::Struct, MLX::NN::Module, RandomState then capture_slots(item, slots)
           end
         end
         slots

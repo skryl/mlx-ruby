@@ -62,8 +62,58 @@ module MLX
       forward get_arch_list: :cuda_get_arch_list, is_available: :cuda_is_available
     end
 
+    # Compiled functions may capture this object on one thread and run on
+    # another. Resolve the mutable key at each access, including during tracing.
+    class RandomState
+      include Enumerable
+
+      def size = 1
+      alias length size
+
+      def [](index)
+        check_index(index)
+        thread = Thread.current
+        thread.thread_variable_get(:mlx_random_key) ||
+          thread.thread_variable_set(:mlx_random_key, Core.key(::Random.new_seed % (1 << 64)))
+      end
+
+      def []=(index, key)
+        check_index(index)
+        raise TypeError, "expected an MLX array for the random key" unless key.is_a?(Core::Array)
+
+        Thread.current.thread_variable_set(:mlx_random_key, key)
+      end
+
+      def each
+        return enum_for(:each) { size } unless block_given?
+
+        yield self[0]
+        self
+      end
+
+      # Retain the Ruby snapshot and restore idiom from the Array-based state.
+      def dup = to_a
+
+      def replace(snapshot)
+        raise ArgumentError, "expected a single random key" unless snapshot.size == 1
+
+        self[0] = snapshot.first
+        self
+      end
+
+      private
+
+      def check_index(index)
+        raise IndexError, "random state index out of range" unless index == 0 || index == -1
+      end
+    end
+    private_constant :RandomState
+
     module Random
       extend Namespace
+      STATE = RandomState.new.freeze
+      private_constant :STATE
+
       forward :seed, :key, :randint, :bernoulli, :truncated_normal, :gumbel, :categorical,
               :permutation, :multivariate_normal
 
@@ -83,14 +133,10 @@ module MLX
 
       Arguments.functions(self, :split, :uniform, :normal, :laplace)
 
-      def self.state
-        thread = Thread.current
-        thread.thread_variable_get(:mlx_random_state) ||
-          thread.thread_variable_set(:mlx_random_state, [Core.key(::Random.new_seed % (1 << 64))])
-      end
+      def self.state = STATE
 
       def self.next_key
-        next_state, key = Core.random_split(state.first)
+        next_state, key = Core.random_split(state[0])
         state[0] = next_state
         key
       end
@@ -153,6 +199,11 @@ module MLX
       operation :solve_triangular, 2, upper: false, stream: nil
       operation :cross, 2, axis: -1, stream: nil
       operation :svd, 1, compute_uv: true, stream: nil
+
+      def clear_streams
+        Thread.current.thread_variable_set(:mlx_random_key, nil)
+        super
+      end
 
       def seed(value)
         super(value)

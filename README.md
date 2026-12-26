@@ -50,8 +50,10 @@ Python is optional for core array and NN operations.
 - `allclose` and `array_equal` return Ruby booleans by default. Use
   `as_array: true` to keep the scalar result in a lazy or compiled graph.
 - Supply an explicit `key:` to reproduce a random sample. Without a key,
-  sampling advances `MLX::Core::Random.state`. Include this state in both
-  `inputs:` and `outputs:` when compiling a function that draws new samples.
+  sampling advances the calling thread's key in `MLX::Core::Random.state`.
+  Include this state in both `inputs:` and `outputs:` when compiling a
+  function that draws new samples. The same function can run on another
+  thread without changing the original thread's key.
 - Trees can contain arrays, hashes, modules, and Ruby `Struct` or `Data`
   records. Transforms preserve the record type. For mutable captured state,
   use a hash, array, module or mutable struct.

@@ -1077,6 +1077,16 @@ static void collect_arrays_from_tree(VALUE value, std::vector<mx::array>& arrays
     arrays.push_back(array_unwrap(value));
     return;
   }
+  // Random.state always refers to the calling thread's key, including
+  // when it is nested in a tree passed to eval or get_array_buffer_size.
+  if (RB_TYPE_P(value, T_OBJECT) &&
+      rb_const_defined_at(mCore, cached_intern_id("RandomState")) &&
+      rb_obj_is_kind_of(
+          value, rb_const_get_at(mCore, cached_intern_id("RandomState")))) {
+    arrays.push_back(
+        array_unwrap(rb_funcall(value, cached_intern_id("first"), 0)));
+    return;
+  }
   // Python Module subclasses dict. Its Ruby counterpart exposes a live
   // state hash which can itself contain nested modules.
   if (RB_TYPE_P(value, T_OBJECT) &&
@@ -8680,9 +8690,11 @@ static VALUE core_get_memory_limit(VALUE) {
       [&]() -> VALUE { return SIZET2NUM(mx::get_memory_limit()); });
 }
 
-static VALUE core_get_array_buffer_size(VALUE, VALUE arrays) {
+static VALUE core_get_array_buffer_size(VALUE, VALUE trees) {
   return with_mlx_errors([&]() -> VALUE {
-    return SIZET2NUM(mx::get_array_buffer_size(array_vector_from_ruby(arrays)));
+    std::vector<mx::array> arrays;
+    collect_arrays_from_tree(trees, arrays);
+    return SIZET2NUM(mx::get_array_buffer_size(arrays));
   });
 }
 
@@ -9172,7 +9184,7 @@ extern "C" void Init_native(void) {
       mCore,
       "get_array_buffer_size",
       RUBY_METHOD_FUNC(core_get_array_buffer_size),
-      1);
+      -2);
   rb_define_singleton_method(
       mCore,
       "metal_is_nax_available",

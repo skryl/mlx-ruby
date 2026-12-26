@@ -300,11 +300,6 @@ module MLX
       operation :layer_norm, 1, weight: nil, bias: nil, eps: nil, stream: nil
       operation :rope, 2, traditional: false, base: nil, scale: 1.0, offset: 0, freqs: nil, stream: nil
 
-      def get_array_buffer_size(*trees)
-        arrays = MLX::Utils.tree_flatten(trees).map(&:last).grep(MLX::Core::Array)
-        super(arrays)
-      end
-
       def get_printoptions
         PrintOptions.new(super)
       end
