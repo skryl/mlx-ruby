@@ -35,7 +35,7 @@ class DistributedToolsTest < Minitest::Test
       assert status.success?, error
       assert_equal %w[0 1].map { |rank| "#{rank}|shared|one arg|#{File.realpath(dir)}" }, output.lines.map(&:strip).sort
     end
-    _, error, status = launch("ruby", "-e", "warn 'stderr retained'; exit 7")
+    _, error, status = launch("ruby", "-e", "STDERR.puts 'stderr retained'; exit 7")
     assert_equal 7, status.exitstatus
     assert_includes error, "stderr retained"
   end
