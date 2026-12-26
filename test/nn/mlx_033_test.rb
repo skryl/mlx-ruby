@@ -14,6 +14,51 @@ class Mlx033NNTest < Minitest::Test
     expected.zip(values) { |a, b| assert_in_delta a, b, delta }
   end
 
+  def test_layers_use_updated_spatial_options_without_registering_parameters
+    x = M.arange(30, dtype: M.float32).reshape(1, 5, 6, 1)
+    convolution = N::Conv2d.new(1, 1, 2)
+    convolution.stride = [2, 1]
+    convolution.padding = [1, 0]
+    convolution.dilation = [1, 2]
+    expected = M.conv2d(x, convolution.weight, stride: [2, 1], padding: [1, 0], dilation: [1, 2])
+    assert M.allclose(expected + convolution.bias, convolution.call(x))
+    assert_equal %w[bias weight], convolution.parameters.keys.sort
+
+    transpose = N::ConvTranspose2d.new(1, 1, 2)
+    transpose.stride = [2, 1]
+    transpose.output_padding = [1, 0]
+    assert_equal [1, 11, 7, 1], transpose.call(x).shape
+    assert_equal %w[bias weight], transpose.parameters.keys.sort
+
+    upsample = N::Upsample.new(2)
+    upsample.scale_factor = [3, 1]
+    assert_equal [1, 15, 6, 1], upsample.call(x).shape
+    assert_empty upsample.parameters
+  end
+
+  def test_module_activations_participate_in_training_and_parameter_updates
+    x = M.ones([1, 2, 4])
+    [N::TransformerEncoderLayer, N::TransformerDecoderLayer, N::RNN].each do |klass|
+      fn = N::PReLU.new
+      name = klass == N::RNN ? "nonlinearity" : "activation"
+      layer = klass.new(4, 1, **{ name.to_sym => fn })
+      assert_same fn.weight, layer.parameters.fetch(name).fetch("weight")
+      layer.eval
+      refute fn.training
+      layer.update({name => {"weight" => M.array([0.75])}})
+      assert_equal [0.75], fn.weight.to_a
+      args = case layer
+      when N::TransformerEncoderLayer then [x, nil]
+      when N::TransformerDecoderLayer then [x, x, nil, nil]
+      else [x]
+      end
+      assert_equal [1, 2, klass == N::RNN ? 1 : 4], layer.call(*args).shape
+      layer.public_send("#{name}=", ->(v) { v })
+      refute layer.parameters.key?(name)
+      assert_equal [1, 2], layer.call(*args).shape.first(2)
+    end
+  end
+
   def test_interpolation_modes_and_antialias
     x = M.arange(1, 5, M.float32).reshape(1, 4, 1)
     [
@@ -97,7 +142,12 @@ class Mlx033NNTest < Minitest::Test
   def test_stable_cross_entropy_and_gradients
     logits = M.array([[20.0, 0], [0, 20]])
     targets = M.array([0, 1])
-    losses = N::Losses.cross_entropy(logits, targets)
+    # MLX 0.33 uses the fused kernel on GPU for integer targets. The
+    # cancellation-resistant logaddexp path is used on CPU.
+    if M.default_device.type == :gpu
+      assert_equal M::Fast.cross_entropy(logits, targets).to_a, N::Losses.cross_entropy(logits, targets).to_a
+    end
+    losses = M.stream(M.cpu) { N::Losses.cross_entropy(logits, targets) }
     assert_values [Math.exp(-20), Math.exp(-20)], losses, 1e-12
     assert_values [Math.exp(-20), Math.exp(-20)], N::Losses.cross_entropy(logits, M.eye(2)), 1e-12
     assert_values [1, 1], N::Losses.cross_entropy(logits, targets, label_smoothing: 0.1)

@@ -6,8 +6,8 @@ module MLX
       def initialize(input_size, hidden_size, bias: true, nonlinearity: nil)
         super()
 
-        @nonlinearity = nonlinearity || lambda { |z| MLX::NN.tanh(z) }
-        unless @nonlinearity.respond_to?(:call)
+        self.nonlinearity = nonlinearity || lambda { |z| MLX::NN.tanh(z) }
+        unless self.nonlinearity.respond_to?(:call)
           raise ArgumentError, "Nonlinearity must be callable. Current value: #{nonlinearity}."
         end
 
@@ -27,7 +27,7 @@ module MLX
         x.shape[sequence_axis].times do |idx|
           step = MLX::Core.take(x, idx, sequence_axis)
           step = MLX::Core.add(step, MLX::Core.matmul(hidden, self.Whh.T)) unless hidden.nil?
-          hidden = @nonlinearity.call(step)
+          hidden = nonlinearity.call(step)
           all_hidden << hidden
         end
 

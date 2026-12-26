@@ -2,7 +2,11 @@
 
 module MLX
   module NN
+    # Spatial tuples are configuration. Assigning them through Module's
+    # dynamic writer would turn them into containers of model parameters.
     class Conv1d < Module
+      attr_accessor :stride, :padding, :dilation, :groups
+
       def initialize(
         in_channels,
         out_channels,
@@ -37,6 +41,8 @@ module MLX
     end
 
     class Conv2d < Module
+      attr_accessor :stride, :padding, :dilation, :groups
+
       def initialize(
         in_channels,
         out_channels,
@@ -81,6 +87,8 @@ module MLX
     end
 
     class Conv3d < Module
+      attr_accessor :stride, :padding, :dilation
+
       def initialize(
         in_channels,
         out_channels,

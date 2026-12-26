@@ -94,6 +94,8 @@ module MLX
     end
 
     class Upsample < Module
+      attr_reader :scale_factor
+
       def initialize(scale_factor:, mode: "nearest", align_corners: false, antialias: false)
         super()
         unless %w[nearest linear cubic].include?(mode)
@@ -104,13 +106,13 @@ module MLX
           raise ArgumentError, "antialias requires linear or cubic interpolation and align_corners: false"
         end
         @antialias = antialias
-        @scale_factor = if scale_factor.is_a?(Array)
-          scale_factor.map(&:to_f)
-        else
-          scale_factor.to_f
-        end
+        self.scale_factor = scale_factor
         @mode = mode
         @align_corners = align_corners
+      end
+
+      def scale_factor=(value)
+        @scale_factor = value.is_a?(Array) ? value.map(&:to_f) : value.to_f
       end
 
       def call(x)
