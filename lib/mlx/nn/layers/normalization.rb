@@ -17,35 +17,15 @@ module MLX
       end
 
       def call(x)
-        reduction_axes = (1...(x.ndim - 1)).to_a
-        mean = reduce_mean_axes(x, reduction_axes, keepdims: true)
-        var = MLX::Core.var(x, reduction_axes, true)
-        out = MLX::Core.multiply(
-          MLX::Core.subtract(x, mean),
-          MLX::Core.rsqrt(MLX::Core.add(var, @eps))
-        )
-        if state.key?("weight")
-          MLX::Core.add(MLX::Core.multiply(weight, out), bias)
-        else
-          out
-        end
-      end
+        raise ArgumentError, "InstanceNorm expects at least 3 dimensions (N, ..., C)" if x.ndim < 3
 
-      private
-
-      def reduce_mean_axes(x, axes, keepdims: false)
-        return x if axes.empty?
-
-        result = x
-        axes.sort.each_with_index do |axis, i|
-          result = MLX::Core.mean(result, axis - i)
-        end
-        if keepdims
-          axes.sort.each do |axis|
-            result = MLX::Core.expand_dims(result, axis)
-          end
-        end
-        result
+        # The fused kernel normalizes the last dimension. Combine the spatial
+        # dimensions so each (batch, channel) pair has its own statistics.
+        channels_first = x.moveaxis(-1, 1)
+        flat = channels_first.reshape(x.shape.first, x.shape.last, -1)
+        normalized = MLX::Core::Fast.layer_norm(flat, eps: @eps)
+        out = normalized.reshape(channels_first.shape).moveaxis(1, -1)
+        state.key?("weight") ? weight * out + bias : out
       end
     end
 

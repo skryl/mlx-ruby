@@ -111,4 +111,38 @@ class Mlx033NNTest < Minitest::Test
     assert_raises(ArgumentError) { O.cosine_decay(1, 0) }
     assert_raises(ArgumentError) { O.step_decay(1, 0.9, 0) }
   end
+
+  def test_instance_norm_normalizes_all_spatial_dimensions
+    norm = MLX::NN::InstanceNorm.new(2, affine: true)
+    norm.weight = MLX::Core.array([2.0, 1.0])
+    norm.bias = MLX::Core.array([3.0, 2.0])
+    assert_raises(ArgumentError) { norm.call(MLX::Core.ones([2, 2])) }
+
+    x = MLX::Core.arange(32, dtype: MLX::Core.float32).reshape(2, 2, 2, 2, 2)
+    result = norm.call(x)
+    assert_equal x.shape, result.shape
+    means = result.mean(axis: [1, 2, 3]).to_a
+    variances = result.var(axis: [1, 2, 3]).to_a
+    [0, 1].each do |batch|
+      assert_in_delta 3, means[batch][0], 1e-5
+      assert_in_delta 2, means[batch][1], 1e-5
+      assert_in_delta 4, variances[batch][0], 1e-5
+      assert_in_delta 1, variances[batch][1], 1e-5
+    end
+  end
+
+  def test_grouped_convolution_initializes_from_channels_per_group
+    random = MLX::Core::Random
+    old = random.state.dup
+    [[MLX::NN::Conv1d, 3, 6], [MLX::NN::Conv2d, [3, 2], 12]].each do |layer, kernel, fan_in|
+      random.seed(13)
+      weights = layer.new(8, 12, kernel, groups: 4).weight
+      random.seed(13)
+      scale = 1.0 / Math.sqrt(fan_in)
+      expected = random.uniform(-scale, scale, shape: weights.shape)
+      assert_equal expected.to_a, weights.to_a
+    end
+  ensure
+    random.state.replace(old)
+  end
 end
