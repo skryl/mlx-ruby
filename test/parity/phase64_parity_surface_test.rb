@@ -54,17 +54,11 @@ class Phase64ParitySurfaceTest < Minitest::Test
     rescue RuntimeError => e
       assert_match(/cuda|CUDA|backend/i, e.message)
     end
-    assert_raises(RuntimeError) do
-      x = MLX::Core.array([1.0], MLX::Core.float32)
+    # Invalid scalar arguments fail before dispatch, including on CUDA hosts.
+    assert_raises(TypeError) do
       MLX::Core.precompiled_cuda_kernel(
-        "k",
-        "",
-        [x],
-        [[1]],
-        [MLX::Core.float32],
-        [],
-        [1, 1, 1],
-        [1, 1, 1]
+        "k", "", [MLX::Core.array([1.0])], [[1]], [MLX::Core.float32],
+        [Object.new], [1, 1, 1], [1, 1, 1]
       )
     end
   end

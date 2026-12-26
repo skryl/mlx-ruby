@@ -14,41 +14,26 @@ class Phase69MetalKernelTest < Minitest::Test
   end
 
   def test_metal_kernel_surface_and_call_contract
-    x = MLX::Core.array([1.0, 2.0, 3.0, 4.0], MLX::Core.float32)
-    begin
-      kernel = MLX::Core.metal_kernel(
-        "add_one",
-        ["inp"],
-        ["out"],
-        "uint elem = thread_position_in_grid.x; out[elem] = inp[elem] + (T)1;"
+    mx = MLX::Core
+    x = mx.array([1.0, 2.0, 3.0, 4.0])
+    run = lambda do
+      kernel = mx::Fast.metal_kernel(
+        name: "add_one", input_names: ["inp"], output_names: ["out"],
+        source: "uint elem = thread_position_in_grid.x; out[elem] = inp[elem] + (T)1;",
+        compile_options: { math_mode: "safe" }
       )
-      assert_instance_of MLX::Core::Kernel, kernel
+      assert_instance_of mx::Kernel, kernel
+      kernel.call(
+        inputs: [x], output_shapes: [x.shape], output_dtypes: [x.dtype],
+        grid: [4, 1, 1], threadgroup: [4, 1, 1], template: [["T", x.dtype]], stream: mx.gpu
+      ).first.to_a
+    end
 
-      if MLX::Core.metal_is_available
-        outs = kernel.call(
-          inputs: [x],
-          output_shapes: [[4]],
-          output_dtypes: [MLX::Core.float32],
-          grid: [4, 1, 1],
-          threadgroup: [4, 1, 1],
-          template: [["T", MLX::Core.float32]]
-        )
-        assert_equal 1, outs.length
-        assert_equal [2.0, 3.0, 4.0, 5.0], outs.first.to_a
-      else
-        assert_raises(RuntimeError) do
-          kernel.call(
-            inputs: [x],
-            output_shapes: [[4]],
-            output_dtypes: [MLX::Core.float32],
-            grid: [4, 1, 1],
-            threadgroup: [4, 1, 1],
-            template: [["T", MLX::Core.float32]]
-          )
-        end
-      end
-    rescue RuntimeError => e
-      assert_match(/metal|Metal|backend/i, e.message)
+    if mx::Metal.is_available && mx.device_count(:gpu).positive?
+      assert_equal [2.0, 3.0, 4.0, 5.0], run.call
+    else
+      error = assert_raises(RuntimeError, &run)
+      assert_match(/metal|gpu|backend/i, error.message)
     end
   end
 end

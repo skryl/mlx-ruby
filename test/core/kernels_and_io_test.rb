@@ -40,14 +40,32 @@ class KernelsAndIOTest < Minitest::Test
     assert_equal expected, M.qqmm(x, packed, scales, global_scale_x: scale, global_scale_w: scale).to_a
   end
 
-  # MLX 0.33 has shape inference but no CPU evaluation kernels for these.
-  def test_grouped_and_gathered_shapes
-    x = @x.reshape(2, 2)
-    offsets = M.array([0, 1]).reshape(2, 1, 1)
-    assert_equal [2, 2], M.grouped_mm(x, M.stack([x, x]), token_offsets: offsets).shape
-    w, scales = M.quantize(M.ones([2, 4, 32]), mode: "nvfp4")
-    out = M.gather_qqmm(M.ones([1, 32]), w, scales, rhs_indices: M.array([1, 0]))
-    assert_equal [2, 1, 4], out.shape
+  def test_grouped_and_gathered_products_on_the_selected_backend
+    gpu = M.default_device.type == :gpu
+    x = M.ones([32, 64], dtype: M.float16)
+    w = M.ones([64, 32], dtype: M.float16)
+    offsets = M.array([0, 16]).reshape(2, 1, 1)
+    grouped = M.grouped_mm(x, M.stack([w, -w]), token_offsets: offsets)
+    assert_equal [32, 32], grouped.shape
+    if gpu && M::Cuda.is_available && M.device_info.fetch("compute_capability_major") >= 8
+      expected = M.concatenate([M.full([16, 32], 64.0), M.full([16, 32], -64.0)])
+      assert M.allclose(expected, grouped)
+    else
+      error = assert_raises(RuntimeError) { M.eval(grouped) }
+      assert_match(/grouped_mm|GroupedMM/, error.message)
+    end
+
+    x = M.ones([1, 1, 32])
+    w = M.ones([32, 32])
+    packed, scales = M.quantize(M.stack([w, -w]), mode: "mxfp8")
+    out = M.gather_qqmm(x, packed, scales, rhs_indices: M.array([1, 0]), mode: "mxfp8")
+    assert_equal [2, 1, 32], out.shape
+    if gpu
+      assert M.allclose(M.stack([x * -32, x * 32]).reshape(2, 1, 32), out)
+    else
+      error = assert_raises(RuntimeError) { M.eval(out) }
+      assert_match(/GatherQQMM|gather_qqmm/, error.message)
+    end
   end
 
   def test_export_callbacks_retain_typed_constants
