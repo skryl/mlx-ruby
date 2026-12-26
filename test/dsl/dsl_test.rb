@@ -317,6 +317,27 @@ class DslTest < Minitest::Test
     assert_instance_of MLX::Optimizers::MultiOptimizer, optimizer
   end
 
+  def test_optimizer_group_proc_can_change_its_decision_at_the_same_path
+    model = DslFreezeModel.new(in_dim: 3, hidden_dim: 5, out_dim: 2)
+    use_first = true
+    optimizer = model.optimizer_groups do
+      group(->(path, _gradient) { use_first && path == "weight" }) { MLX::Optimizers::SGD.new(0.25) }
+      group(nil) { MLX::Optimizers::SGD.new(0.5) }
+    end
+
+    params = { "weight" => MLX::Core.array([2.0]) }
+    grads = { "weight" => MLX::Core.array([1.0]) }
+    assert_equal 2, optimizer.optimizers.size
+    assert optimizer.filters.first.call("weight", grads["weight"])
+    optimizer.init(grads)
+    params = optimizer.apply_gradients(grads, params)
+    assert_equal 1.75, params["weight"].item
+    use_first = false
+    optimizer.init(grads)
+    params = optimizer.apply_gradients(grads, params)
+    assert_equal 1.25, params["weight"].item
+  end
+
   def test_required_option_validation
     assert_raises(ArgumentError) do
       DslRequiredOptionModel.new

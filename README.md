@@ -57,6 +57,10 @@ Python is optional for core array and NN operations.
 - Trees can contain arrays, hashes, modules, and Ruby `Struct` or `Data`
   records. Transforms preserve the record type. For mutable captured state,
   use a hash, array, module or mutable struct.
+- `MLX::Optimizers::MultiOptimizer` evaluates filters on the current tensors.
+  For filters that only depend on the parameter path, pass
+  `cache_filters: true` to reuse assignments. The DSL enables this for
+  string, symbol and regular expression matchers.
 - `sort` and `argsort` now sort along the last axis by default. Use
   `axis: nil` to flatten across all dimensions first.
 - `arange` with integer arguments defaults to `int32`. Supply a floating

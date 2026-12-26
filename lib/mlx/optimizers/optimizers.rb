@@ -176,9 +176,14 @@ module MLX
     end
 
     class MultiOptimizer < Optimizer
-      def initialize(optimizers, filters: [])
+      attr_reader :optimizers, :filters
+
+      # A predicate may depend on tensor values, shapes, or external state.
+      # Only reuse assignments when the caller guarantees path-only filters.
+      def initialize(optimizers, filters: [], cache_filters: false)
         super(learning_rate: 0.0)
         @state = {}
+        @cache_filters = cache_filters
         @split_filter_cache = nil
 
         if filters.length != optimizers.length - 1
@@ -252,24 +257,15 @@ module MLX
       end
 
       def split_filter_assignments(flat_gradients)
-        paths = flat_gradients.map(&:first)
-        if @split_filter_cache && @split_filter_cache[:paths] == paths
-          return @split_filter_cache[:assignments]
+        if @cache_filters
+          paths = flat_gradients.map(&:first)
+          return @split_filter_cache[:assignments] if @split_filter_cache && @split_filter_cache[:paths] == paths
         end
 
-        fallback = @filters.length - 1
         assignments = flat_gradients.map do |path, grad|
-          assigned = fallback
-          @filters.each_with_index do |fn, i|
-            next unless fn.call(path, grad)
-
-            assigned = i
-            break
-          end
-          assigned
+          @filters.index { |filter| filter.call(path, grad) }
         end
-
-        @split_filter_cache = { paths: paths, assignments: assignments }
+        @split_filter_cache = { paths: paths, assignments: assignments } if @cache_filters
         assignments
       end
     end

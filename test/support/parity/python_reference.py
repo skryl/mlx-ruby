@@ -100,6 +100,18 @@ def training(name, value, gradient, **options):
         return mx.value_and_grad(loss, argnums=(0, 1))(value, gradient)
     if name == "clip_grad_norm":
         return optim.clip_grad_norm([value, gradient], max_norm=0.75)
+    if name == "MultiOptimizer":
+        optimizer = optim.MultiOptimizer(
+            [optim.SGD(0.1), optim.SGD(1.0)], filters=[lambda _, g: g.item() > 0]
+        )
+        params = {"x": value}
+        values = []
+        for grad in (gradient, -gradient, gradient):
+            grads = {"x": grad}
+            optimizer.init(grads)
+            params = optimizer.apply_gradients(grads, params)
+            values.append(params["x"])
+        return values
     optimizer = getattr(optim, name)(**options)
     params = {"x": value}
     updates = []

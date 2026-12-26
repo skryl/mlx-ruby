@@ -278,6 +278,7 @@ class PythonParityTest < Minitest::Test
       x = M.array([[0.5, -0.25, 2.0], [1.25, -0.5, 0.125]])
       g = M.array([[0.125, 0.25, -0.75], [0.5, -0.25, 0.375]])
       check(:value_and_grad, x, g, namespace: :training)
+      check(:MultiOptimizer, M.array([2.0]), M.array([1.0]), namespace: :training)
       check(:clip_grad_norm, x, g, namespace: :training)
       check(:clip_grad_norm, x.astype(M.float16) * 512, g.astype(M.float16), namespace: :training)
       %i[SGD RMSprop Adagrad AdaDelta Adam AdamW Adamax Lion Adafactor Muon].each do |name|
@@ -418,6 +419,18 @@ class PythonParityTest < Minitest::Test
       return M.value_and_grad(loss, argnums: [0, 1]).call(value, gradient)
     end
     return MLX::Optimizers.clip_grad_norm([value, gradient], 0.75) if name == :clip_grad_norm
+
+    if name == :MultiOptimizer
+      rates = [0.1, 1.0].map { |rate| MLX::Optimizers::SGD.new(learning_rate: rate) }
+      optimizer = MLX::Optimizers::MultiOptimizer.new(rates, filters: [->(_, g) { g.item.positive? }])
+      params = { "x" => value }
+      return [gradient, -gradient, gradient].map do |grad|
+        grads = { "x" => grad }
+        optimizer.init(grads)
+        params = optimizer.apply_gradients(grads, params)
+        params.fetch("x")
+      end
+    end
 
     optimizer = MLX::Optimizers.const_get(name).new(**options)
     params = { "x" => value }
