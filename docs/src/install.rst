@@ -11,7 +11,7 @@ Ruby Installation
 The gem compiles MLX and the Ruby extension during installation. Use Ruby
 3.3 or newer with development headers, a C++20 compiler, CMake 3.25 or newer
 and ``make``. Install the dependencies for your platform below,
-then run
+then install the gem.
 
 .. code-block:: shell
 
@@ -22,6 +22,9 @@ then run
 The version command reports the installed gem version. The directory
 contains the matching ``MLXConfig.cmake`` for custom extensions. For a
 version available only on a branch, follow the source build instructions.
+The gem remains installable on Ruby 3.3. GitHub Actions covers Ruby 3.4,
+4.0 and 4.1 on Linux CPU and Apple silicon Metal. On Ruby 4.1 use Bundler
+4.1.4 or newer for a source checkout.
 
 Apple silicon
 ^^^^^^^^^^^^^
@@ -34,6 +37,7 @@ if Xcode did not include it.
 
     ruby -rrbconfig -e 'puts RbConfig::CONFIG["host_cpu"]'
     xcodebuild -downloadComponent MetalToolchain
+    xcrun --find metal
 
 Linux
 ^^^^^
@@ -47,8 +51,27 @@ For a CPU build on Ubuntu 24.04, install the following packages.
 
 For a CUDA build, first install the CUDA toolkit and cuDNN development
 libraries as described below. Set ``MLX_BUILD_CUDA=ON`` during installation.
-The default device is CPU. Set ``MLX_DEFAULT_DEVICE=gpu`` to select an
-available GPU, or choose ``metal`` or ``cuda`` to request a particular backend.
+
+Verify the selected device
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The gem defaults to CPU on every platform. Set ``MLX_DEFAULT_DEVICE`` before
+loading it. An unavailable backend falls back to CPU. If you require Metal,
+check both the selected device and the result of an operation.
+
+.. code-block:: shell
+
+    MLX_DEFAULT_DEVICE=metal ruby -e '
+      require "mlx"
+      mx = MLX::Core
+      abort "Metal unavailable" unless mx.metal_is_available && mx.default_device == mx.gpu
+      p mx.device_info(mx.gpu)
+      p mx.arange(4, dtype: mx.float32, stream: mx.gpu).sum.item
+    '
+
+The last line should print ``6.0``. In a Bundler project, run the same
+command with ``bundle exec ruby``. See :doc:`usage/using_streams` for
+per-operation device selection.
 
 Build from source
 -----------------
@@ -56,20 +79,21 @@ Build from source
 Ruby Gem Source Build
 ^^^^^^^^^^^^^^^^^^^^^^
 
-To build and install the MLX Ruby gem from source, first clone this repo:
+For a development version, add ``--branch BRANCH_NAME`` to the clone command.
+Use ``update/mlx-0.33.0`` to try the 0.33.0 changes before they reach ``main``.
 
 .. code-block:: shell
 
    git clone --recurse-submodules https://github.com/skryl/mlx-ruby.git
    cd mlx-ruby
 
-If you cloned without submodules, initialize them before building:
+If you cloned without submodules, initialize them before building.
 
 .. code-block:: shell
 
    git submodule update --init --recursive
 
-Then build the gem and install locally:
+Then build the gem and install it locally.
 
 .. code-block:: shell
 
@@ -77,7 +101,7 @@ Then build the gem and install locally:
   gem build mlx.gemspec
   gem install ./mlx-0.33.0.gem
 
-For testing the extension locally during development:
+To work on the extension, use the local build and test tasks.
 
 .. code-block:: shell
 
@@ -89,15 +113,14 @@ C++ API
 
 .. _cpp install:
 
-Currently, MLX must be built and installed from source.
-
-Similarly to the ruby library, to build and install the MLX C++ library start
-by cloning MLX from `its GitHub repo
-<https://github.com/ml-explore/mlx>`_:
+To build an extension against the same runtime as the gem, point CMake
+to the directory printed by ``mlx --cmake-dir``. For an independent C++
+build, clone the corresponding version of upstream MLX.
 
 .. code-block:: shell
 
-   git clone git@github.com:ml-explore/mlx.git mlx && cd mlx
+   git clone --branch v0.33.0 https://github.com/ml-explore/mlx.git
+   cd mlx
 
 Create a build directory and run CMake and make:
 
@@ -192,7 +215,7 @@ THE ``MLX_METAL_JIT`` flag minimizes the size of the MLX Metal library which
 contains pre-built GPU kernels. This substantially reduces the size of the
 Metal library by run-time compiling kernels the first time they are used in MLX
 on a given machine. Note run-time compilation incurs a cold-start cost which can
-be anwywhere from a few hundred millisecond to a few seconds depending on the
+be anywhere from a few hundred milliseconds to a few seconds depending on the
 application. Once a kernel is compiled, it will be cached by the system. The
 Metal kernel cache persists across reboots.
 

@@ -1,59 +1,62 @@
-Quick Start Guide
-=================
+Quick start
+===========
 
+After :doc:`installing the gem <../install>`, save the first example as
+``distance.rb``. Run ``ruby distance.rb``, or ``bundle exec ruby distance.rb``
+if your project uses a Gemfile.
 
-Basics
-------
-
-.. currentmodule:: mlx.core
-
-Import ``mlx.core`` and make an :class:`array`:
-
-.. code-block:: ruby
-
-  require "mlx"
-  mx = MLX::Core
-  a = mx.array([1, 2, 3, 4])
-  puts a.shape.inspect
-  puts a.dtype
-  b = mx.array([1.0, 2.0, 3.0, 4.0])
-  puts b.dtype
-
-Operations in MLX are lazy. The outputs of MLX operations are not computed
-until they are needed. To force an array to be evaluated use
-:func:`eval`.  Arrays will automatically be evaluated in a few cases. For
-example, inspecting a scalar with :meth:`array.item`, printing an array,
-or converting an array from :class:`array` to an external array bridge all
-automatically evaluate the array.
+Compute two distances
+---------------------
 
 .. code-block:: ruby
 
-  c = a + b    # c not yet evaluated
-  mx.eval(c)  # evaluates c
-  c = a + b
-  puts c      # Also evaluates c
-  c = a + b
-  p c.to_a    # => [2.0, 4.0, 6.0, 8.0]
+   require "mlx"
+   mx = MLX::Core
 
+   points = mx.array([[3.0, 4.0], [5.0, 12.0]])
+   distances = mx.sqrt(mx.sum(mx.square(points), axis: 1))
+   p points.shape     # [2, 2]
+   p distances.to_a   # [5.0, 13.0]
+   p distances.mean.item  # 9.0
 
-See the page on :ref:`Lazy Evaluation <lazy eval>` for more details.
+Each row holds the coordinates of a point. Squaring each element and summing
+along axis 1 gives one squared distance per row. The square root gives the
+distance from the origin.
 
-Function and Graph Transformations
-----------------------------------
+The array operations build a lazy graph. Reading ``shape`` leaves the values
+unevaluated. Calling ``to_a`` materializes a Ruby array, and ``item`` extracts
+a single value. Use ``mx.eval(distances)`` to finish pending work while
+keeping the result in MLX. See :doc:`lazy_evaluation`.
 
-MLX has standard function transformations like :func:`grad` and :func:`vmap`.
-Transformations can be composed arbitrarily. For example
-``grad(vmap(grad(fn)))`` (or any other composition) is allowed.
+Differentiate a Ruby function
+------------------------------
+
+Pass a callable to ``value_and_grad``. The result is another callable that
+returns the scalar loss and its derivative together.
 
 .. code-block:: ruby
 
-  x = mx.array(0.0)
-  puts mx.sin(x)
-  puts mx.grad(->(t) { mx.sin(t) }).call(x)
-  puts mx.grad(mx.grad(->(t) { mx.sin(t) })).call(x)
+   require "mlx"
+   mx = MLX::Core
 
-Other gradient transformations include :func:`vjp` for vector-Jacobian products
-and :func:`jvp` for Jacobian-vector products.
+   loss = ->(weight) { mx.square(weight - 3.0) }
+   evaluate = mx.value_and_grad(loss)
+   weight = mx.array(1.0)
+   value, derivative = evaluate.call(weight)
+   p [value.item, derivative.item]   # [4.0, -4.0]
 
-Use :func:`value_and_grad` to efficiently compute both a function's output and
-gradient with respect to the function's input.
+   weight = weight - 0.25 * derivative
+   p weight.item                     # 2.0
+   p loss.call(weight).item          # 1.0
+
+The negative derivative moves the weight toward 3.0, lowering the loss
+from 4.0 to 1.0. The same pattern works with a parameter hash. See
+:doc:`function_transforms` and :doc:`../examples/linear_regression`.
+
+Next steps
+----------
+
+* Select rows, add axes and update values with :doc:`indexing`.
+* Choose CPU or GPU execution with :doc:`using_streams`.
+* Save arrays and weights with :doc:`saving_and_loading`.
+* Look up a function in the :doc:`Ruby API reference <../ruby/api_reference>`.

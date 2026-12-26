@@ -1,202 +1,100 @@
 .. _function_transforms:
 
-Function Transforms
+Function transforms
 ===================
 
-.. currentmodule:: mlx.core
-
-MLX uses composable function transformations for automatic differentiation,
-vectorization, and compute graph optimizations. To see the complete list of
-function transformations check-out the :ref:`API documentation <transforms>`.
-
-The key idea behind composable function transformations is that every
-transformation returns a function which can be further transformed.
-
-Here is a simple example:
-
-.. code-block:: shell
-
-   >>> dfdx = mx.grad(mx.sin)
-   >>> dfdx(mx.array(mx.pi))
-   array(-1, dtype=float32)
-   >>> mx.cos(mx.array(mx.pi))
-   array(-1, dtype=float32)
-
-
-The output of :func:`grad` on :func:`sin` is simply another function. In this
-case it is the gradient of the sine function which is exactly the cosine
-function. To get the second derivative you can do:
-
-.. code-block:: shell
-
-   >>> d2fdx2 = mx.grad(mx.grad(mx.sin))
-   >>> d2fdx2(mx.array(mx.pi / 2))
-   array(-1, dtype=float32)
-   >>> mx.sin(mx.array(mx.pi / 2))
-   array(1, dtype=float32)
-
-Using :func:`grad` on the output of :func:`grad` is always ok. You keep
-getting higher order derivatives.
-
-Any of the MLX function transformations can be composed in any order to any
-depth. See the following sections for more information on :ref:`automatic
-differentiation <auto diff>` and :ref:`automatic vectorization <vmap>`.
-For more information on :func:`compile` see the :ref:`compile documentation <compile>`.
-
-
-Automatic Differentiation
--------------------------
-
-.. _auto diff:
-
-Automatic differentiation in MLX works on functions rather than on implicit
-graphs.
-
-.. note::
-
-   If you are coming to MLX from PyTorch, you no longer need functions like
-   ``backward``, ``zero_grad``, and ``detach``, or properties like
-   ``requires_grad``.
-
-The most basic example is taking the gradient of a scalar-valued function as we
-saw above. You can use the :func:`grad` and :func:`value_and_grad` function to
-compute gradients of more complex functions. By default these functions compute
-the gradient with respect to the first argument:
+MLX transforms accept a Ruby callable and return another callable. Use
+``call`` to evaluate it. Lambdas capture local variables such as ``mx``.
+For a named method, pass ``method(:name)`` and refer to ``MLX::Core``
+inside the method.
 
 .. code-block:: ruby
 
-   def loss_fn(w, x, y)
-     mx.mean(mx.square(w * x - y))
-   end
+   require "mlx"
+   mx = MLX::Core
+   sine = ->(x) { mx.sin(x) }
+   first = mx.grad(sine)
+   second = mx.grad(first)
 
+   p first.call(mx.array(0.0)).item    # 1.0
+   p second.call(mx.array(0.0)).item   # 0.0
+
+The derivative of sine is cosine. Differentiating again gives negative sine.
+See the :ref:`transform reference <transforms>` for the full API.
+
+.. _auto diff:
+
+Automatic differentiation
+--------------------------
+
+For a scalar-valued loss, ``grad`` differentiates with respect to the first
+argument by default. Use ``argnums:`` to select another input. If you also
+need the loss, ``value_and_grad`` returns the loss and its gradient together.
+
+.. code-block:: ruby
+
+   require "mlx"
+   mx = MLX::Core
+   loss = ->(w, x, y) { mx.mean(mx.square(w * x - y)) }
    w = mx.array(1.0)
    x = mx.array([0.5, -0.5])
    y = mx.array([1.5, -1.5])
 
-   # Computes the gradient of loss_fn with respect to w:
-   grad_fn = mx.grad(method(:loss_fn))
-   dloss_dw = grad_fn.call(w, x, y)
-   # Prints array(-1, dtype=float32)
-   print(dloss_dw)
+   value, dw = mx.value_and_grad(loss).call(w, x, y)
+   dx = mx.grad(loss, argnums: 1).call(w, x, y)
+   p value.item   # 1.0
+   p dw.item      # -1.0
+   p dx.to_a      # [-1.0, 1.0]
 
-   # To get the gradient with respect to x we can do:
-   grad_fn = mx.grad(method(:loss_fn), 1)
-   dloss_dx = grad_fn.call(w, x, y)
-   # Prints array([-1, 1], dtype=float32)
-   print(dloss_dx)
-
-
-One way to get the loss and gradient is to call ``loss_fn`` followed by
-``grad_fn``, but this can result in a lot of redundant work. Instead, you
-should use :func:`value_and_grad`. Continuing the above example:
-
+Gradients preserve the structure of nested Ruby hashes and arrays. A model
+can keep its weight and bias together in the first argument.
 
 .. code-block:: ruby
 
-   # Computes the gradient of loss_fn with respect to w:
-   loss_and_grad_fn = mx.value_and_grad(method(:loss_fn))
-   loss, dloss_dw = loss_and_grad_fn.call(w, x, y)
+   require "mlx"
+   mx = MLX::Core
+   params = { weight: mx.array(1.0), bias: mx.array(0.0) }
+   x = mx.array([0.5, -0.5])
+   y = mx.array([1.5, -1.5])
 
-   # Prints array(1, dtype=float32)
-   print(loss)
+   loss = lambda do |p|
+     prediction = p[:weight] * x + p[:bias]
+     mx.mean(mx.square(prediction - y))
+   end
 
-   # Prints array(-1, dtype=float32)
-   print(dloss_dw)
+   gradients = mx.grad(loss).call(params)
+   p gradients.transform_values(&:item)  # {weight: -1.0, bias: 0.0}
 
-
-You can also take the gradient with respect to arbitrarily nested Ruby
-containers of arrays (specifically any of :obj:`list`, :obj:`tuple`, or
-:obj:`dict`).
-
-Suppose we wanted a weight and a bias parameter in the above example. A nice
-way to do that is the following:
-
-.. code-block:: ruby
-
-  def loss_fn(params, x, y)
-     w, b = params["weight"], params["bias"]
-     h = w * x + b
-     mx.mean(mx.square(h - y))
-  end
-
-  params = {"weight" => mx.array(1.0), "bias" => mx.array(0.0)}
-  x = mx.array([0.5, -0.5])
-  y = mx.array([1.5, -1.5])
-
-   # Computes the gradient of loss_fn with respect to both the
-   # weight and bias:
-   grad_fn = mx.grad(method(:loss_fn))
-  grads = grad_fn.call(params, x, y)
-
-   # Prints
-   # {'weight': array(-1, dtype=float32), 'bias': array(0, dtype=float32)}
-  puts(grads)
-
-Notice the tree structure of the parameters is preserved in the gradients.
-
-In some cases you may want to stop gradients from propagating through a
-part of the function. You can use the :func:`stop_gradient` for that.
-
-
-Automatic Vectorization
------------------------
+Use ``mx.stop_gradient(value)`` when a value should contribute to the
+forward computation without contributing a derivative.
 
 .. _vmap:
 
-Use :func:`vmap` to automate vectorizing complex functions. Here we'll go
-through a basic and contrived example for the sake of clarity, but :func:`vmap`
-can be quite powerful for more complex functions which are difficult to optimize
-by hand.
+Automatic vectorization
+-----------------------
 
-.. warning::
-
-   Some operations are not yet supported with :func:`vmap`. If you encounter an error
-   like: ``ValueError: Primitive's vmap not implemented.`` file an `issue
-   <https://github.com/ml-explore/mlx/issues>`_ and include your function.
-   We will prioritize including it.
-
-A naive way to add the elements from two sets of vectors is with a loop:
+``vmap`` applies a callable across an axis of each input. Suppose one
+matrix stores pairs by row, and a second stores them by column. Select
+axis 0 of the first matrix and axis 1 of the second.
 
 .. code-block:: ruby
 
-  xs = mx.random_uniform([256, 32], 0.0, 1.0, mx.float32)
-  ys = mx.random_uniform([32, 256], 0.0, 1.0, mx.float32)
+   require "mlx"
+   mx = MLX::Core
+   rows = mx.array([[1.0, 2.0], [3.0, 4.0]])
+   columns = mx.array([[10.0, 30.0], [20.0, 40.0]])
+   add_pairs = mx.vmap(->(a, b) { a + b }, in_axes: [0, 1])
+   p add_pairs.call(rows, columns).to_a  # [[11.0, 22.0], [33.0, 44.0]]
 
-  def naive_add(xs, ys)
-    xs.shape[0].times.map { |i| xs[i] + mx.take(ys, i, 1) }
-  end
+The first call pairs ``[1, 2]`` with ``[10, 20]``. The second pairs
+``[3, 4]`` with ``[30, 40]``. The default output axis is 0. Use
+``out_axes:`` to put it elsewhere, and ``nil`` in ``in_axes:`` for an
+input shared by all calls.
 
-Instead you can use :func:`vmap` to automatically vectorize the addition:
+Some primitives lack a vectorization rule. If a transformed function raises
+an error, isolate the operation with a small input and check whether an
+ordinary batched array operation expresses it directly. Here,
+``rows + columns.transpose`` gives the same result.
 
-.. code-block:: ruby
-
-   # docs-test: timeout=30
-   # Vectorize over the second dimension of x and the
-   # first dimension of y
-   vmap_add = mx.vmap(->(x, y) { x + y }, [0, 1])
-
-The ``in_axes`` parameter can be used to specify which dimensions of the
-corresponding input to vectorize over. Similarly, use ``out_axes`` to specify
-where the vectorized axes should be in the outputs.
-
-Let's time these two different versions:
-
-.. code-block:: ruby
-
-  require "benchmark"
-
-  naive_seconds = Benchmark.realtime do
-    10.times { mx.eval(*naive_add(xs, ys)) }
-  end
-  vmap_seconds = Benchmark.realtime do
-    10.times { mx.eval(vmap_add.call(xs, ys)) }
-  end
-
-  puts naive_seconds
-  puts vmap_seconds
-
-On an M1 Max the naive version takes in total ``5.639`` seconds whereas the
-vectorized version takes only ``0.024`` seconds, more than 200 times faster.
-
-Of course, this operation is quite contrived. A better approach is to simply do
-``xs + ys.T``, but for more complex functions :func:`vmap` can be quite handy.
+See :doc:`compile` for compiling a callable and :doc:`lazy_evaluation` for
+when to evaluate a result before measuring the time it took.
