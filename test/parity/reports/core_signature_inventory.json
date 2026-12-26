@@ -1,11 +1,2638 @@
 {
-  "generated_at": "2026-02-19T05:08:24Z",
+  "generated_at": "2026-12-26T20:42:18Z",
   "python": {
-    "singleton_methods": {},
-    "count": 0
+    "singleton_methods": {
+      "update": {
+        "sources": [
+          "config.cpp"
+        ],
+        "signatures": [
+          "def update(name: str, value: int) -> None"
+        ],
+        "has_signature": true
+      },
+      "get": {
+        "sources": [
+          "config.cpp"
+        ],
+        "signatures": [
+          "def get(name: str, default_value: int) -> int"
+        ],
+        "has_signature": true
+      },
+      "scoped_update": {
+        "sources": [
+          "config.cpp"
+        ],
+        "signatures": [
+          "def scoped_update(**configs: int) -> ScopedUpdate"
+        ],
+        "has_signature": true
+      },
+      "default_device": {
+        "sources": [
+          "device.cpp"
+        ],
+        "signatures": [
+          "def set_default_device(device: Device | DeviceType) -> None"
+        ],
+        "has_signature": true
+      },
+      "set_default_device": {
+        "sources": [
+          "device.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "is_available": {
+        "sources": [
+          "device.cpp",
+          "distributed.cpp"
+        ],
+        "signatures": [
+          "def is_available(backend: str = 'any') -> bool",
+          "def is_available(device: Device | DeviceType) -> bool"
+        ],
+        "has_signature": true
+      },
+      "device_count": {
+        "sources": [
+          "device.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "device_info": {
+        "sources": [
+          "device.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "init": {
+        "sources": [
+          "distributed.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "all_sum": {
+        "sources": [
+          "distributed.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "all_max": {
+        "sources": [
+          "distributed.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "all_min": {
+        "sources": [
+          "distributed.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "all_gather": {
+        "sources": [
+          "distributed.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "send": {
+        "sources": [
+          "distributed.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "recv": {
+        "sources": [
+          "distributed.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "recv_like": {
+        "sources": [
+          "distributed.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "sum_scatter": {
+        "sources": [
+          "distributed.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "export_function": {
+        "sources": [
+          "export.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "import_function": {
+        "sources": [
+          "export.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "exporter": {
+        "sources": [
+          "export.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "export_to_dot": {
+        "sources": [
+          "export.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "rms_norm": {
+        "sources": [
+          "fast.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "layer_norm": {
+        "sources": [
+          "fast.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "cross_entropy": {
+        "sources": [
+          "fast.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "rope": {
+        "sources": [
+          "fast.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "scaled_dot_product_attention": {
+        "sources": [
+          "fast.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "gated_delta_update": {
+        "sources": [
+          "fast.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "metal_kernel": {
+        "sources": [
+          "fast.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "cuda_kernel": {
+        "sources": [
+          "fast.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "precompiled_cuda_kernel": {
+        "sources": [
+          "fast.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "fft": {
+        "sources": [
+          "fft.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "ifft": {
+        "sources": [
+          "fft.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "fft2": {
+        "sources": [
+          "fft.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "ifft2": {
+        "sources": [
+          "fft.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "fftn": {
+        "sources": [
+          "fft.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "ifftn": {
+        "sources": [
+          "fft.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "rfft": {
+        "sources": [
+          "fft.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "irfft": {
+        "sources": [
+          "fft.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "rfft2": {
+        "sources": [
+          "fft.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "irfft2": {
+        "sources": [
+          "fft.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "rfftn": {
+        "sources": [
+          "fft.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "irfftn": {
+        "sources": [
+          "fft.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "hfft": {
+        "sources": [
+          "fft.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "ihfft": {
+        "sources": [
+          "fft.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "fftfreq": {
+        "sources": [
+          "fft.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "rfftfreq": {
+        "sources": [
+          "fft.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "fftshift": {
+        "sources": [
+          "fft.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "ifftshift": {
+        "sources": [
+          "fft.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "stft": {
+        "sources": [
+          "fft.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "istft": {
+        "sources": [
+          "fft.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "norm": {
+        "sources": [
+          "linalg.cpp"
+        ],
+        "signatures": [
+          "def inv(a: array, *, stream: StreamOrDevice = None) -> array"
+        ],
+        "has_signature": true
+      },
+      "vector_norm": {
+        "sources": [
+          "linalg.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "matrix_norm": {
+        "sources": [
+          "linalg.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "qr": {
+        "sources": [
+          "linalg.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "svd": {
+        "sources": [
+          "linalg.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "inv": {
+        "sources": [
+          "linalg.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "tri_inv": {
+        "sources": [
+          "linalg.cpp"
+        ],
+        "signatures": [
+          "def pinv(a: array, *, stream: StreamOrDevice = None) -> array"
+        ],
+        "has_signature": true
+      },
+      "cholesky": {
+        "sources": [
+          "linalg.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "cholesky_inv": {
+        "sources": [
+          "linalg.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "pinv": {
+        "sources": [
+          "linalg.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "cross": {
+        "sources": [
+          "linalg.cpp"
+        ],
+        "signatures": [
+          "def det(a: array, *, stream: StreamOrDevice = None) -> array"
+        ],
+        "has_signature": true
+      },
+      "eigvals": {
+        "sources": [
+          "linalg.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "eig": {
+        "sources": [
+          "linalg.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "eigvalsh": {
+        "sources": [
+          "linalg.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "eigh": {
+        "sources": [
+          "linalg.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "lu": {
+        "sources": [
+          "linalg.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "lu_factor": {
+        "sources": [
+          "linalg.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "solve": {
+        "sources": [
+          "linalg.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "solve_triangular": {
+        "sources": [
+          "linalg.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "det": {
+        "sources": [
+          "linalg.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "slogdet": {
+        "sources": [
+          "linalg.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "diagonal": {
+        "sources": [
+          "linalg.cpp",
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "trace": {
+        "sources": [
+          "linalg.cpp",
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "get_active_memory": {
+        "sources": [
+          "memory.cpp"
+        ],
+        "signatures": [
+          "def get_array_buffer_size(*args) -> int"
+        ],
+        "has_signature": true
+      },
+      "get_array_buffer_size": {
+        "sources": [
+          "memory.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "get_peak_memory": {
+        "sources": [
+          "memory.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "reset_peak_memory": {
+        "sources": [
+          "memory.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "get_cache_memory": {
+        "sources": [
+          "memory.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "set_memory_limit": {
+        "sources": [
+          "memory.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "get_memory_limit": {
+        "sources": [
+          "memory.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "set_cache_limit": {
+        "sources": [
+          "memory.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "set_wired_limit": {
+        "sources": [
+          "memory.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "clear_cache": {
+        "sources": [
+          "memory.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "reshape": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [
+          "def hamming(M: int, *, stream: StreamOrDevice = None) -> array"
+        ],
+        "has_signature": true
+      },
+      "flatten": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "unflatten": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "squeeze": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "flip": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "unstack": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "expand_dims": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "abs": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "sign": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "signbit": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "positive": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "negative": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "add": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "subtract": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "multiply": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "divide": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "divmod": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "floor_divide": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "remainder": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "equal": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "not_equal": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "less": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "less_equal": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "greater": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "greater_equal": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "array_equal": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "matmul": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "trunc": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "square": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "sqrt": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "rsqrt": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "reciprocal": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "logical_not": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "logical_and": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "logical_or": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "logical_xor": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "logaddexp": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "exp": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "expm1": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "erf": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "erfinv": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "sin": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "cos": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "tan": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "arcsin": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "arccos": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "arctan": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "arctan2": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "sinh": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "cosh": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "tanh": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "arcsinh": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "arccosh": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "arctanh": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "degrees": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "radians": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "log": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "log2": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "log10": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "log1p": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "stop_gradient": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "sigmoid": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "power": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "arange": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "bartlett": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "hanning": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "hamming": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "blackman": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [
+          "def save(file: file | str | pathlib.Path, arr: array) -> None"
+        ],
+        "has_signature": true
+      },
+      "linspace": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "kron": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "take": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "take_along_axis": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "put_along_axis": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "full": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "full_like": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "zeros": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "asarray": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "from_dlpack": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "zeros_like": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "ones": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "ones_like": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "eye": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "identity": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "tri": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "tril": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "triu": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "allclose": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "isclose": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "all": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "any": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "minimum": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "maximum": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "floor": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "ceil": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "isnan": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "isinf": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "isfinite": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "isposinf": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "isneginf": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "moveaxis": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "swapaxes": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "transpose": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "matrix_transpose": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "permute_dims": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "sum": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "count_nonzero": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "prod": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "min": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "max": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "minmax": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "logcumsumexp": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "logsumexp": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "mean": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "median": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "var": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "std": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "split": {
+        "sources": [
+          "ops.cpp",
+          "random.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "argmin": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "argmax": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "sort": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "argsort": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "partition": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "argpartition": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "searchsorted": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "topk": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "unique": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "broadcast_to": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "broadcast_arrays": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "softmax": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "concatenate": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "concat": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "stack": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "meshgrid": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "repeat": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "clip": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "pad": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "as_strided": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "astype": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "cumsum": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "cumprod": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "cummax": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "cummin": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "diff": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "conj": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "conjugate": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "convolve": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "conv1d": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "conv2d": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "conv3d": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "conv_transpose1d": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "conv_transpose2d": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "conv_transpose3d": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "conv_general": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "save": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "savez": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [
+          "def savez(file: file | str | pathlib.Path, *args, **kwargs)"
+        ],
+        "has_signature": true
+      },
+      "savez_compressed": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [
+          "def can_cast(from_: array | Dtype, to: Dtype) -> bool"
+        ],
+        "has_signature": true
+      },
+      "load": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "save_safetensors": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "save_gguf": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "where": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "nan_to_num": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "round": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "quantized_matmul": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "quantize": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "dequantize": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "gather_qmm": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "gather_qqmm": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "segmented_mm": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "grouped_mm": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "tensordot": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "inner": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "vecdot": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "outer": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "tile": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "addmm": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "block_masked_mm": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "gather_mm": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "diag": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "atleast_1d": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "atleast_2d": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "atleast_3d": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "issubdtype": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "result_type": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "can_cast": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "isdtype": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [
+          "def einsum_path(subscripts: str, *operands)"
+        ],
+        "has_signature": true
+      },
+      "bitwise_and": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "bitwise_or": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "bitwise_xor": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "left_shift": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "right_shift": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "bitwise_invert": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "view": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "hadamard_transform": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "einsum_path": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "einsum": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [
+          "def broadcast_shapes(*shapes: Sequence[int]) -> tuple[int]"
+        ],
+        "has_signature": true
+      },
+      "roll": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "real": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "imag": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "slice": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "slice_update": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "contiguous": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "broadcast_shapes": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "depends": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "qqmm": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "from_fp8": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "to_fp8": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "acos": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "acosh": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "asin": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "asinh": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "atan": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "atanh": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "atan2": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "bitwise_left_shift": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "bitwise_right_shift": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "cumulative_prod": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "cumulative_sum": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "empty": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "empty_like": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "pow": {
+        "sources": [
+          "ops.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "set_printoptions": {
+        "sources": [
+          "print.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "get_printoptions": {
+        "sources": [
+          "print.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "printoptions": {
+        "sources": [
+          "print.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "state": {
+        "sources": [
+          "random.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "seed": {
+        "sources": [
+          "random.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "key": {
+        "sources": [
+          "random.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "uniform": {
+        "sources": [
+          "random.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "normal": {
+        "sources": [
+          "random.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "multivariate_normal": {
+        "sources": [
+          "random.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "randint": {
+        "sources": [
+          "random.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "bernoulli": {
+        "sources": [
+          "random.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "truncated_normal": {
+        "sources": [
+          "random.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "gumbel": {
+        "sources": [
+          "random.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "categorical": {
+        "sources": [
+          "random.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "laplace": {
+        "sources": [
+          "random.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "permutation": {
+        "sources": [
+          "random.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "default_stream": {
+        "sources": [
+          "stream.cpp"
+        ],
+        "signatures": [
+          "def default_stream(device: Device | DeviceType) -> Stream"
+        ],
+        "has_signature": true
+      },
+      "set_default_stream": {
+        "sources": [
+          "stream.cpp"
+        ],
+        "signatures": [
+          "def new_stream(device: Device | DeviceType) -> Stream"
+        ],
+        "has_signature": true
+      },
+      "new_stream": {
+        "sources": [
+          "stream.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "new_thread_unsafe_stream": {
+        "sources": [
+          "stream.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "new_thread_local_stream": {
+        "sources": [
+          "stream.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "clear_streams": {
+        "sources": [
+          "stream.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "stream": {
+        "sources": [
+          "stream.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "synchronize": {
+        "sources": [
+          "stream.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "eval": {
+        "sources": [
+          "transforms.cpp"
+        ],
+        "signatures": [
+          "def eval(*args) -> None"
+        ],
+        "has_signature": true
+      },
+      "async_eval": {
+        "sources": [
+          "transforms.cpp"
+        ],
+        "signatures": [
+          "def async_eval(*args)"
+        ],
+        "has_signature": true
+      },
+      "jvp": {
+        "sources": [
+          "transforms.cpp"
+        ],
+        "signatures": [
+          "def checkpoint(fun: Callable[P, R]) -> Callable[P, R]"
+        ],
+        "has_signature": true
+      },
+      "vjp": {
+        "sources": [
+          "transforms.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "value_and_grad": {
+        "sources": [
+          "transforms.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "grad": {
+        "sources": [
+          "transforms.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "vmap": {
+        "sources": [
+          "transforms.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "compile": {
+        "sources": [
+          "transforms.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "disable_compile": {
+        "sources": [
+          "transforms.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "enable_compile": {
+        "sources": [
+          "transforms.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      },
+      "checkpoint": {
+        "sources": [
+          "transforms.cpp"
+        ],
+        "signatures": [],
+        "has_signature": false
+      }
+    },
+    "count": 338
   },
   "ruby": {
     "singleton_methods": {
+      "hfft": {
+        "c_func": "core_hfft",
+        "arity": 5,
+        "variadic": false
+      },
+      "ihfft": {
+        "c_func": "core_ihfft",
+        "arity": 5,
+        "variadic": false
+      },
+      "fftfreq": {
+        "c_func": "core_fftfreq",
+        "arity": 4,
+        "variadic": false
+      },
+      "rfftfreq": {
+        "c_func": "core_rfftfreq",
+        "arity": 4,
+        "variadic": false
+      },
+      "stft": {
+        "c_func": "core_stft",
+        "arity": 10,
+        "variadic": false
+      },
+      "istft": {
+        "c_func": "core_istft",
+        "arity": 10,
+        "variadic": false
+      },
+      "trunc": {
+        "c_func": "core_trunc",
+        "arity": 2,
+        "variadic": false
+      },
+      "positive": {
+        "c_func": "core_positive",
+        "arity": 2,
+        "variadic": false
+      },
+      "signbit": {
+        "c_func": "core_signbit",
+        "arity": 2,
+        "variadic": false
+      },
+      "matrix_transpose": {
+        "c_func": "core_matrix_transpose",
+        "arity": 2,
+        "variadic": false
+      },
+      "det": {
+        "c_func": "core_det",
+        "arity": 2,
+        "variadic": false
+      },
+      "bartlett": {
+        "c_func": "core_bartlett",
+        "arity": 2,
+        "variadic": false
+      },
+      "blackman": {
+        "c_func": "core_blackman",
+        "arity": 2,
+        "variadic": false
+      },
+      "full_like": {
+        "c_func": "core_full_like",
+        "arity": 4,
+        "variadic": false
+      },
+      "vecdot": {
+        "c_func": "core_vecdot",
+        "arity": 4,
+        "variadic": false
+      },
+      "logical_xor": {
+        "c_func": "core_logical_xor",
+        "arity": 3,
+        "variadic": false
+      },
+      "cross_entropy": {
+        "c_func": "core_cross_entropy",
+        "arity": 3,
+        "variadic": false
+      },
+      "grouped_mm": {
+        "c_func": "core_grouped_mm",
+        "arity": 4,
+        "variadic": false
+      },
+      "gather_qqmm": {
+        "c_func": "core_gather_qqmm",
+        "arity": 12,
+        "variadic": false
+      },
+      "gated_delta_update": {
+        "c_func": "core_gated_delta_update",
+        "arity": 10,
+        "variadic": false
+      },
+      "unstack": {
+        "c_func": "core_unstack",
+        "arity": 3,
+        "variadic": false
+      },
+      "vector_norm": {
+        "c_func": "core_vector_norm",
+        "arity": 5,
+        "variadic": false
+      },
+      "slogdet": {
+        "c_func": "core_slogdet",
+        "arity": 2,
+        "variadic": false
+      },
+      "minmax": {
+        "c_func": "core_minmax",
+        "arity": 4,
+        "variadic": false
+      },
+      "count_nonzero": {
+        "c_func": "core_count_nonzero",
+        "arity": 4,
+        "variadic": false
+      },
+      "flip": {
+        "c_func": "core_flip",
+        "arity": 3,
+        "variadic": false
+      },
+      "searchsorted": {
+        "c_func": "core_searchsorted",
+        "arity": 5,
+        "variadic": false
+      },
+      "diff": {
+        "c_func": "core_diff",
+        "arity": 6,
+        "variadic": false
+      },
+      "unique": {
+        "c_func": "core_unique",
+        "arity": 7,
+        "variadic": false
+      },
+      "promote_types": {
+        "c_func": "core_promote_types",
+        "arity": 2,
+        "variadic": false
+      },
+      "get_memory_limit": {
+        "c_func": "core_get_memory_limit",
+        "arity": 0,
+        "variadic": false
+      },
+      "get_array_buffer_size": {
+        "c_func": "core_get_array_buffer_size",
+        "arity": -2,
+        "variadic": true
+      },
+      "metal_is_nax_available": {
+        "c_func": "core_metal_is_nax_available",
+        "arity": 0,
+        "variadic": false
+      },
+      "cuda_is_available": {
+        "c_func": "core_cuda_is_available",
+        "arity": 0,
+        "variadic": false
+      },
+      "cuda_get_arch_list": {
+        "c_func": "core_cuda_get_arch_list",
+        "arity": 0,
+        "variadic": false
+      },
+      "new_thread_unsafe_stream": {
+        "c_func": "core_new_thread_unsafe_stream",
+        "arity": 1,
+        "variadic": false
+      },
+      "new_thread_local_stream": {
+        "c_func": "core_new_thread_local_stream",
+        "arity": 1,
+        "variadic": false
+      },
+      "clear_streams": {
+        "c_func": "core_clear_streams",
+        "arity": 0,
+        "variadic": false
+      },
+      "get_printoptions": {
+        "c_func": "core_get_printoptions",
+        "arity": 0,
+        "variadic": false
+      },
+      "set_printoptions": {
+        "c_func": "core_set_printoptions",
+        "arity": 1,
+        "variadic": false
+      },
+      "config_get": {
+        "c_func": "core_config_get",
+        "arity": 2,
+        "variadic": false
+      },
+      "config_update": {
+        "c_func": "core_config_update",
+        "arity": 2,
+        "variadic": false
+      },
+      "config_scoped_update": {
+        "c_func": "core_config_scoped_update",
+        "arity": 1,
+        "variadic": false
+      },
       "version": {
         "c_func": "core_version",
         "arity": 0,
@@ -81,6 +2708,16 @@
         "arity": -1,
         "variadic": true
       },
+      "gather_shards": {
+        "c_func": "core_gather_shards",
+        "arity": 2,
+        "variadic": false
+      },
+      "sum_gradients": {
+        "c_func": "core_sum_gradients",
+        "arity": 2,
+        "variadic": false
+      },
       "all_sum": {
         "c_func": "core_all_sum",
         "arity": -1,
@@ -121,12 +2758,12 @@
         "arity": -1,
         "variadic": true
       },
-      "array": {
-        "c_func": "core_array",
-        "arity": -1,
-        "variadic": true
+      "copy": {
+        "c_func": "core_copy",
+        "arity": 1,
+        "variadic": false
       },
-      "asarray": {
+      "array": {
         "c_func": "core_array",
         "arity": -1,
         "variadic": true
@@ -408,16 +3045,6 @@
       },
       "save_gguf": {
         "c_func": "core_save_gguf",
-        "arity": -1,
-        "variadic": true
-      },
-      "savez": {
-        "c_func": "core_savez",
-        "arity": -1,
-        "variadic": true
-      },
-      "savez_compressed": {
-        "c_func": "core_savez_compressed",
         "arity": -1,
         "variadic": true
       },
@@ -1053,63 +3680,63 @@
       },
       "fft": {
         "c_func": "core_fft",
-        "arity": -1,
-        "variadic": true
+        "arity": 5,
+        "variadic": false
       },
       "ifft": {
         "c_func": "core_ifft",
-        "arity": -1,
-        "variadic": true
+        "arity": 5,
+        "variadic": false
       },
       "fft2": {
         "c_func": "core_fft2",
-        "arity": -1,
-        "variadic": true
+        "arity": 5,
+        "variadic": false
       },
       "ifft2": {
         "c_func": "core_ifft2",
-        "arity": -1,
-        "variadic": true
+        "arity": 5,
+        "variadic": false
       },
       "fftn": {
         "c_func": "core_fftn",
-        "arity": -1,
-        "variadic": true
+        "arity": 5,
+        "variadic": false
       },
       "ifftn": {
         "c_func": "core_ifftn",
-        "arity": -1,
-        "variadic": true
+        "arity": 5,
+        "variadic": false
       },
       "rfft": {
         "c_func": "core_rfft",
-        "arity": -1,
-        "variadic": true
+        "arity": 5,
+        "variadic": false
       },
       "irfft": {
         "c_func": "core_irfft",
-        "arity": -1,
-        "variadic": true
+        "arity": 5,
+        "variadic": false
       },
       "rfft2": {
         "c_func": "core_rfft2",
-        "arity": -1,
-        "variadic": true
+        "arity": 5,
+        "variadic": false
       },
       "irfft2": {
         "c_func": "core_irfft2",
-        "arity": -1,
-        "variadic": true
+        "arity": 5,
+        "variadic": false
       },
       "rfftn": {
         "c_func": "core_rfftn",
-        "arity": -1,
-        "variadic": true
+        "arity": 5,
+        "variadic": false
       },
       "irfftn": {
         "c_func": "core_irfftn",
-        "arity": -1,
-        "variadic": true
+        "arity": 5,
+        "variadic": false
       },
       "fftshift": {
         "c_func": "core_fftshift",
@@ -1233,8 +3860,8 @@
       },
       "linspace": {
         "c_func": "core_linspace",
-        "arity": -1,
-        "variadic": true
+        "arity": 6,
+        "variadic": false
       },
       "zeros": {
         "c_func": "core_zeros",
@@ -1253,12 +3880,12 @@
       },
       "zeros_like": {
         "c_func": "core_zeros_like",
-        "arity": 1,
+        "arity": 3,
         "variadic": false
       },
       "ones_like": {
         "c_func": "core_ones_like",
-        "arity": 1,
+        "arity": 3,
         "variadic": false
       },
       "eye": {
@@ -1268,6 +3895,16 @@
       },
       "identity": {
         "c_func": "core_identity",
+        "arity": -1,
+        "variadic": true
+      },
+      "hanning": {
+        "c_func": "core_hanning",
+        "arity": -1,
+        "variadic": true
+      },
+      "hamming": {
+        "c_func": "core_hamming",
         "arity": -1,
         "variadic": true
       },
@@ -1288,7 +3925,7 @@
       },
       "astype": {
         "c_func": "core_astype",
-        "arity": 2,
+        "arity": 3,
         "variadic": false
       },
       "bool_": {
@@ -1558,7 +4195,7 @@
       },
       "import_function": {
         "c_func": "core_import_function",
-        "arity": 1,
+        "arity": 2,
         "variadic": false
       },
       "exporter": {
@@ -1585,24 +4222,370 @@
         "c_func": "core_precompiled_cuda_kernel",
         "arity": -1,
         "variadic": true
+      },
+      "empty": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "bitwise_left_shift": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "bitwise_right_shift": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "empty_like": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "cumulative_prod": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "cumulative_sum": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "isdtype": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "__array_api_version__": {
+        "c_func": null,
+        "arity": 0,
+        "variadic": false
+      },
+      "asarray": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "can_cast": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "result_type": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "__version__": {
+        "c_func": null,
+        "arity": 0,
+        "variadic": false
+      },
+      "__array_namespace_info__": {
+        "c_func": null,
+        "arity": 0,
+        "variadic": false
+      },
+      "native_stream": {
+        "c_func": null,
+        "arity": 1,
+        "variadic": false
+      },
+      "ensure_native!": {
+        "c_func": null,
+        "arity": 0,
+        "variadic": false
+      },
+      "available?": {
+        "c_func": null,
+        "arity": 0,
+        "variadic": false
+      },
+      "native_array": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "native_mean": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "native_save": {
+        "c_func": null,
+        "arity": 2,
+        "variadic": false
+      },
+      "native_save_safetensors": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "native_save_gguf": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "savez": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "savez_compressed": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "native_export_to_dot": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "native_checkpoint": {
+        "c_func": null,
+        "arity": 1,
+        "variadic": false
+      },
+      "native_jvp": {
+        "c_func": null,
+        "arity": 3,
+        "variadic": false
+      },
+      "native_vjp": {
+        "c_func": null,
+        "arity": 3,
+        "variadic": false
+      },
+      "native_vmap": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "custom_function": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "finfo": {
+        "c_func": null,
+        "arity": 1,
+        "variadic": false
+      },
+      "iinfo": {
+        "c_func": null,
+        "arity": 1,
+        "variadic": false
+      },
+      "from_dlpack": {
+        "c_func": null,
+        "arity": -2,
+        "variadic": true
+      },
+      "native_load": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "native_value_and_grad": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "native_grad": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "acos": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "native_compile": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "acosh": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "asinh": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "asin": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "atan": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "atanh": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "atan2": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "pow": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "matrix_norm": {
+        "c_func": null,
+        "arity": -2,
+        "variadic": true
+      },
+      "printoptions": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "scoped_update": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "update": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "get": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "get_arch_list": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "is_nax_available": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "start_capture": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "stop_capture": {
+        "c_func": null,
+        "arity": -1,
+        "variadic": true
+      },
+      "next_key": {
+        "c_func": null,
+        "arity": 0,
+        "variadic": false
+      },
+      "state": {
+        "c_func": null,
+        "arity": 0,
+        "variadic": false
       }
     },
-    "count": 316
+    "count": 416
   },
   "diff": {
     "missing_from_ruby": [],
     "missing_from_python": [
+      "__array_api_version__",
+      "__array_namespace_info__",
+      "__version__",
+      "array",
+      "available?",
+      "bfloat16",
+      "bool_",
+      "complex64",
+      "complexfloating",
+      "config_get",
+      "config_scoped_update",
+      "config_update",
+      "copy",
+      "cpu",
+      "cuda_get_arch_list",
+      "cuda_is_available",
+      "custom_function",
+      "distributed_is_available",
+      "e",
+      "ensure_native!",
+      "euler_gamma",
+      "finfo",
+      "float16",
+      "float32",
+      "float64",
+      "floating",
+      "gather_shards",
+      "generic",
+      "get_arch_list",
+      "gpu",
+      "iinfo",
+      "inexact",
+      "inf",
+      "int16",
+      "int32",
+      "int64",
+      "int8",
+      "integer",
+      "is_nax_available",
+      "metal_device_info",
+      "metal_is_available",
+      "metal_is_nax_available",
+      "metal_start_capture",
+      "metal_stop_capture",
+      "nan",
+      "native_array",
+      "native_checkpoint",
+      "native_compile",
+      "native_export_to_dot",
+      "native_grad",
+      "native_jvp",
+      "native_load",
+      "native_mean",
+      "native_save",
+      "native_save_gguf",
+      "native_save_safetensors",
+      "native_stream",
+      "native_value_and_grad",
+      "native_vjp",
+      "native_vmap",
+      "newaxis",
+      "next_key",
+      "number",
+      "pi",
+      "promote_types",
+      "random_seed",
+      "random_split",
+      "random_uniform",
+      "signedinteger",
+      "start_capture",
+      "stop_capture",
+      "sum_gradients",
+      "uint16",
+      "uint32",
+      "uint64",
+      "uint8",
+      "unsignedinteger",
+      "version"
+    ],
+    "ruby_fixed_arity_without_python_signature": [
       "abs",
       "add",
-      "addmm",
-      "all",
-      "all_gather",
-      "all_max",
-      "all_min",
-      "all_sum",
-      "allclose",
-      "any",
-      "arange",
       "arccos",
       "arccosh",
       "arcsin",
@@ -1610,305 +4593,156 @@
       "arctan",
       "arctan2",
       "arctanh",
-      "argmax",
-      "argmin",
-      "argpartition",
-      "argsort",
-      "array",
-      "array_equal",
-      "as_strided",
-      "asarray",
       "astype",
-      "async_eval",
       "atleast_1d",
       "atleast_2d",
       "atleast_3d",
-      "bernoulli",
-      "bfloat16",
+      "bartlett",
       "bitwise_and",
       "bitwise_invert",
       "bitwise_or",
       "bitwise_xor",
-      "block_masked_mm",
-      "bool_",
       "broadcast_arrays",
-      "broadcast_shapes",
       "broadcast_to",
-      "categorical",
       "ceil",
       "checkpoint",
-      "cholesky",
-      "cholesky_inv",
       "clear_cache",
-      "clip",
-      "compile",
-      "complex64",
-      "complexfloating",
-      "concat",
-      "concatenate",
+      "clear_streams",
       "conj",
       "conjugate",
-      "contiguous",
-      "conv1d",
-      "conv2d",
-      "conv3d",
-      "conv_general",
-      "conv_transpose1d",
-      "conv_transpose2d",
-      "conv_transpose3d",
-      "convolve",
       "cos",
       "cosh",
-      "cpu",
-      "cross",
-      "cuda_kernel",
-      "cummax",
-      "cummin",
-      "cumprod",
-      "cumsum",
-      "default_device",
-      "default_stream",
+      "count_nonzero",
+      "cross_entropy",
       "degrees",
       "depends",
-      "dequantize",
+      "det",
       "device_count",
-      "device_info",
-      "diag",
-      "diagonal",
+      "diff",
       "disable_compile",
-      "distributed_is_available",
       "divide",
       "divmod",
-      "e",
-      "eig",
-      "eigh",
-      "eigvals",
-      "eigvalsh",
-      "einsum",
-      "einsum_path",
       "enable_compile",
       "equal",
       "erf",
       "erfinv",
-      "euler_gamma",
-      "eval",
       "exp",
       "expand_dims",
       "expm1",
-      "export_function",
-      "export_to_dot",
-      "exporter",
-      "eye",
       "fft",
       "fft2",
+      "fftfreq",
       "fftn",
-      "fftshift",
-      "flatten",
-      "float16",
-      "float32",
-      "float64",
-      "floating",
+      "flip",
       "floor",
       "floor_divide",
-      "from_fp8",
-      "full",
-      "gather_mm",
-      "gather_qmm",
-      "generic",
-      "get_active_memory",
+      "full_like",
+      "gated_delta_update",
+      "gather_qqmm",
       "get_cache_memory",
+      "get_memory_limit",
       "get_peak_memory",
-      "gpu",
-      "grad",
+      "get_printoptions",
       "greater",
       "greater_equal",
-      "gumbel",
-      "hadamard_transform",
-      "identity",
+      "grouped_mm",
+      "hfft",
       "ifft",
       "ifft2",
       "ifftn",
-      "ifftshift",
+      "ihfft",
       "imag",
       "import_function",
-      "inexact",
-      "inf",
-      "init",
       "inner",
-      "int16",
-      "int32",
-      "int64",
-      "int8",
-      "integer",
-      "inv",
       "irfft",
       "irfft2",
       "irfftn",
-      "is_available",
-      "isclose",
       "isfinite",
       "isinf",
       "isnan",
       "isneginf",
       "isposinf",
       "issubdtype",
-      "jvp",
+      "istft",
       "key",
       "kron",
-      "laplace",
-      "layer_norm",
       "left_shift",
       "less",
       "less_equal",
       "linspace",
-      "load",
       "log",
       "log10",
       "log1p",
       "log2",
       "logaddexp",
-      "logcumsumexp",
       "logical_and",
       "logical_not",
       "logical_or",
-      "logsumexp",
-      "lu",
-      "lu_factor",
+      "logical_xor",
       "matmul",
-      "max",
+      "matrix_transpose",
       "maximum",
-      "mean",
-      "median",
-      "meshgrid",
-      "metal_device_info",
-      "metal_is_available",
-      "metal_kernel",
-      "metal_start_capture",
-      "metal_stop_capture",
-      "min",
       "minimum",
+      "minmax",
       "moveaxis",
       "multiply",
-      "multivariate_normal",
-      "nan",
-      "nan_to_num",
       "negative",
       "new_stream",
-      "newaxis",
-      "norm",
-      "normal",
+      "new_thread_local_stream",
+      "new_thread_unsafe_stream",
       "not_equal",
-      "number",
-      "ones",
       "ones_like",
       "outer",
-      "pad",
-      "partition",
-      "permutation",
-      "permute_dims",
-      "pi",
-      "pinv",
+      "positive",
       "power",
-      "precompiled_cuda_kernel",
-      "prod",
-      "put_along_axis",
-      "qqmm",
-      "qr",
-      "quantize",
-      "quantized_matmul",
       "radians",
-      "randint",
-      "random_seed",
-      "random_split",
-      "random_uniform",
       "real",
       "reciprocal",
-      "recv",
-      "recv_like",
       "remainder",
-      "repeat",
       "reset_peak_memory",
-      "reshape",
       "rfft",
       "rfft2",
+      "rfftfreq",
       "rfftn",
       "right_shift",
-      "rms_norm",
-      "roll",
-      "rope",
-      "round",
       "rsqrt",
       "save",
-      "save_gguf",
-      "save_safetensors",
-      "savez",
-      "savez_compressed",
-      "scaled_dot_product_attention",
+      "searchsorted",
       "seed",
       "segmented_mm",
-      "send",
       "set_cache_limit",
       "set_default_device",
-      "set_default_stream",
       "set_memory_limit",
+      "set_printoptions",
       "set_wired_limit",
       "sigmoid",
       "sign",
-      "signedinteger",
+      "signbit",
       "sin",
       "sinh",
-      "slice",
-      "slice_update",
-      "softmax",
-      "solve",
-      "solve_triangular",
-      "sort",
-      "split",
+      "slogdet",
       "sqrt",
       "square",
-      "squeeze",
-      "stack",
-      "std",
+      "state",
+      "stft",
       "stop_gradient",
       "stream",
       "subtract",
-      "sum",
-      "sum_scatter",
-      "svd",
       "swapaxes",
-      "synchronize",
-      "take",
-      "take_along_axis",
       "tan",
       "tanh",
-      "tensordot",
       "tile",
       "to_fp8",
-      "topk",
-      "trace",
-      "transpose",
-      "tri",
-      "tri_inv",
-      "tril",
-      "triu",
-      "truncated_normal",
-      "uint16",
-      "uint32",
-      "uint64",
-      "uint8",
+      "trunc",
       "unflatten",
-      "uniform",
-      "unsignedinteger",
-      "value_and_grad",
-      "var",
-      "version",
+      "unique",
+      "unstack",
+      "vecdot",
+      "vector_norm",
       "view",
       "vjp",
-      "vmap",
       "where",
-      "zeros",
       "zeros_like"
-    ],
-    "ruby_fixed_arity_without_python_signature": []
+    ]
   }
 }

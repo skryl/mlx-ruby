@@ -1,7 +1,8 @@
 {
-  "generated_at": "2026-02-19T05:08:26Z",
+  "generated_at": "2026-12-26T20:42:25Z",
   "python": {
     "files": [
+      "__array_api_info.py",
       "__main__.py",
       "_distributed_utils/common.py",
       "_distributed_utils/config.py",
@@ -57,6 +58,7 @@
         "Dropout3d",
         "ELU",
         "Embedding",
+        "FullyShardedModule",
         "GELU",
         "GLU",
         "GRU",
@@ -113,10 +115,12 @@
         "binary_cross_entropy",
         "celu",
         "checkpoint",
+        "clip_grad_norm_sharded",
         "constant",
         "cosine_similarity_loss",
         "cross_entropy",
         "elu",
+        "fully_shard",
         "gaussian_nll_loss",
         "gelu",
         "gelu_approx",
@@ -196,8 +200,11 @@
         "schedulers"
       ],
       "extension": [
+        "BuildExtension",
         "CMakeBuild",
-        "CMakeExtension"
+        "CMakeExtension",
+        "MetalExtension",
+        "MetalLibrary"
       ],
       "distributed_utils": [
         "CommandProcess",
@@ -241,6 +248,11 @@
   },
   "ruby": {
     "files": [
+      "arguments.rb",
+      "core/array_api.rb",
+      "core/indexing.rb",
+      "core/namespaces.rb",
+      "core/operations.rb",
       "distributed_utils/common.rb",
       "distributed_utils/config.rb",
       "distributed_utils/launch.rb",
@@ -256,6 +268,7 @@
       "nn/layers/distributed.rb",
       "nn/layers/dropout.rb",
       "nn/layers/embedding.rb",
+      "nn/layers/fully_sharded.rb",
       "nn/layers/linear.rb",
       "nn/layers/normalization.rb",
       "nn/layers/pooling.rb",
@@ -266,9 +279,11 @@
       "nn/layers/upsample.rb",
       "nn/losses.rb",
       "nn/utils.rb",
+      "onnx.rb",
       "optimizers.rb",
       "optimizers/optimizers.rb",
       "optimizers/schedulers.rb",
+      "tree.rb",
       "utils.rb"
     ],
     "exports": {
@@ -292,6 +307,7 @@
         "Dropout3d",
         "ELU",
         "Embedding",
+        "FullyShardedModule",
         "GELU",
         "GLU",
         "GRU",
@@ -351,12 +367,12 @@
         "binary_cross_entropy",
         "celu",
         "checkpoint",
-        "compiled_activation_cache_keys",
-        "compiled_activations_enabled?",
+        "clip_grad_norm_sharded",
         "constant",
         "cosine_similarity_loss",
         "cross_entropy",
         "elu",
+        "fully_shard",
         "gaussian_nll_loss",
         "gelu",
         "gelu_approx",
@@ -389,7 +405,6 @@
         "relu",
         "relu2",
         "relu6",
-        "reset_compiled_activation_cache!",
         "selu",
         "shard_inplace",
         "shard_linear",
@@ -434,8 +449,11 @@
         "step_decay"
       ],
       "extension": [
+        "BuildExtension",
         "CMakeBuild",
-        "CMakeExtension"
+        "CMakeExtension",
+        "MetalExtension",
+        "MetalLibrary"
       ],
       "distributed_utils": [
         "CommandProcess",
@@ -454,6 +472,7 @@
         "check_ssh_connections",
         "check_valid_mesh",
         "check_valid_ring",
+        "config_main",
         "configure_jaccl",
         "configure_jaccl_ring",
         "configure_ring",
@@ -480,20 +499,25 @@
   },
   "diff": {
     "files_missing_in_ruby": [],
-    "files_extra_in_ruby": [],
-    "nn_missing_in_ruby": [],
-    "nn_extra_in_ruby": [
-      "compiled_activation_cache_keys",
-      "compiled_activations_enabled?",
-      "reset_compiled_activation_cache!"
+    "files_extra_in_ruby": [
+      "arguments.rb",
+      "core/indexing.rb",
+      "core/namespaces.rb",
+      "core/operations.rb",
+      "nn/layers/fully_sharded.rb",
+      "onnx.rb",
+      "tree.rb"
     ],
+    "nn_missing_in_ruby": [],
+    "nn_extra_in_ruby": [],
     "optimizers_missing_in_ruby": [],
     "optimizers_extra_in_ruby": [],
     "extension_missing_in_ruby": [],
     "extension_extra_in_ruby": [],
     "distributed_utils_missing_in_ruby": [],
     "distributed_utils_extra_in_ruby": [
-      "CommandResult"
+      "CommandResult",
+      "config_main"
     ]
   }
 }
