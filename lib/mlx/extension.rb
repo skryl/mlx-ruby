@@ -6,13 +6,6 @@ require "shellwords"
 
 module MLX
   module Extension
-    MLX_PREFIX = File.expand_path("../../ext/mlx/build/install", __dir__)
-    private_constant :MLX_PREFIX
-
-    def self.cmake_dir
-      File.join(MLX_PREFIX, "share/cmake/MLX")
-    end
-
     class CMakeExtension
       attr_reader :name, :sourcedir
 
@@ -24,6 +17,13 @@ module MLX
 
     class CMakeBuild
       attr_reader :use_ninja, :generate_stubs
+
+      MLX_PREFIX = File.expand_path("../../ext/mlx/build/install", __dir__)
+      private_constant :MLX_PREFIX
+
+      def self.cmake_dir
+        File.join(MLX_PREFIX, "share/cmake/MLX")
+      end
 
       def initialize(extensions = [], output_dir: "build", debug: ENV["DEBUG"] == "1", parallel: nil,
                      use_ninja: false, generate_stubs: false)
@@ -85,7 +85,7 @@ module MLX
                 "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=#{output}", "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY_#{@config.upcase}=#{output}",
                 "-DCMAKE_BUILD_TYPE=#{@config}", "-DBUILD_SHARED_LIBS=ON",
                 "-DMLX_RUBY_INCLUDE_DIR=#{File.expand_path("../../ext/mlx/include", __dir__)}",
-                "-DMLX_DIR=#{ENV.fetch('MLX_DIR', Extension.cmake_dir)}",
+                "-DMLX_DIR=#{ENV.fetch('MLX_DIR', self.class.cmake_dir)}",
                 "-DCMAKE_BUILD_RPATH=#{File.join(MLX_PREFIX, 'lib')}",
                 "-DRuby_EXECUTABLE=#{RbConfig.ruby}", "-DRuby_INCLUDE_DIRS=#{headers.join(';')}",
                 "-DRuby_EXTENSION_SUFFIX=.#{config.fetch('DLEXT')}", *defaults, *args)

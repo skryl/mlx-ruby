@@ -18,8 +18,8 @@ class ExtensionTest < Minitest::Test
     command = [RbConfig.ruby, "-I#{root}/lib", File.join(root, "bin/mlx")]
     output, error, status = Open3.capture3(*command, "--version", "--cmake-dir")
     assert status.success?, error
-    assert_equal [MLX::Core.__version__, E.cmake_dir], output.lines(chomp: true)
-    assert File.file?(File.join(E.cmake_dir, "MLXConfig.cmake"))
+    assert_equal [MLX::Core.__version__, E::CMakeBuild.cmake_dir], output.lines(chomp: true)
+    assert File.file?(File.join(E::CMakeBuild.cmake_dir, "MLXConfig.cmake"))
     _, error, status = Open3.capture3(*command, "--missing")
     assert_equal 2, status.exitstatus
     assert_includes error, "Usage: mlx"
