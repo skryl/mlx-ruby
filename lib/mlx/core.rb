@@ -552,7 +552,11 @@ module MLX
           input_spec = flatten_tree_spec([args, kwargs], flat_inputs, false)
           slots = capture_slots(inputs)
           slots.each { |container, key| flat_inputs << container[key] }
-          key = [structure_cache_key(input_spec), slots.length]
+          # The native compiler caches separate traces for each stream,
+          # dtype and shape (rank when shapeless). Each trace can return a
+          # different Ruby tree, even if its flattened array count is equal.
+          signature = flat_inputs.map { |x| [x.dtype.name, shapeless ? x.ndim : x.shape] }
+          key = [structure_cache_key(input_spec), default_stream(default_device), signature]
           entry = cache[key] ||= compile_tree(fun, input_spec, inputs, outputs, shapeless)
 
           flat_output = normalize_array_sequence(entry[:fn].call(*flat_inputs), "compiled output")

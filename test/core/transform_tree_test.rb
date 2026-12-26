@@ -11,6 +11,39 @@ class TransformTreeTest < Minitest::Test
     @x = M.array([[1.0, 2, 3], [4.0, 5, 6]])
   end
 
+  def test_compiled_results_keep_the_structure_of_each_dtype_and_shape
+    state = [M.array(1.0)]
+    fun = M.compile(lambda do |y|
+      x = state[0]
+      if y.dtype == M.float32
+        state[0] = 2 * y
+        [x, y, x + y]
+      else
+        state[0] *= 2
+        x + y
+      end
+    end, inputs: state, outputs: state)
+    3.times do |iteration|
+      x = iteration.zero? ? 1.0 : 4.0
+      assert_equal [x, 1.0, x + 1], fun.call(M.array(1.0)).map(&:item)
+      assert_equal 3.0, fun.call(M.array(1)).item
+      assert_equal 4.0, state[0].item
+    end
+
+    shapes = M.compile(->(x) { x.size == 1 ? {value: x + 1} : [x - 1] })
+    2.times do
+      assert_equal [2], shapes.call(M.ones([1])).fetch(:value).to_a
+      assert_equal [0, 0], shapes.call(M.ones([2])).first.to_a
+    end
+  end
+
+  def test_shapeless_compilation_keeps_distinct_ranks
+    fun = M.compile(->(x) { x.ndim == 1 ? [x * 2] : {matrix: x * 3} }, shapeless: true)
+    assert_equal [2.0, 2.0], fun.call(M.ones([2])).first.to_a
+    assert_equal [[3.0, 3.0]], fun.call(M.ones([1, 2])).fetch(:matrix).to_a
+    assert_equal [2.0, 2.0, 2.0], fun.call(M.ones([3])).first.to_a
+  end
+
   def test_vmap_over_prefix_tree_with_unmapped_arguments
     calls = 0
     fn = lambda do |state, bias|
