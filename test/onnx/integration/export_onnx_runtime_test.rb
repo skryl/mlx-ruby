@@ -110,6 +110,18 @@ class Phase287ExportOnnxRuntimeParityTest < Minitest::Test
     assert_nested_close [-128, 33, 128], run_exported_onnx(payload, { input => x.to_a }).first
   end
 
+  def test_bfloat16_round_trip_preserves_rounding
+    mx = MLX::Core
+    x = mx.array([1.00390625, 1.01171875, -0.999, 257.0])
+    fun = ->(a) { a.astype(mx.bfloat16).astype(mx.float32) }
+    expected = fun.call(x).to_a
+    refute_equal x.to_a, expected
+
+    payload = JSON.parse(MLX::ONNX.export_graph_ir_json(fun, x))
+    input = payload.fetch("inputs").first.fetch("name")
+    assert_equal expected, run_exported_onnx(payload, { input => x.to_a }).first
+  end
+
   def test_direct_binary_weights_match_graph_ir_for_each_float_dtype
     mx = MLX::Core
     x = mx.array([[1.0, 2.0, 3.0]])

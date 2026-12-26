@@ -30,3 +30,5 @@ and its Python bindings. Ruby 3.3 or newer and a C++20 compiler are required.
 - Updated the ONNX exporter to the matching MLX revision. Browser harnesses
   now accept one-pass input streams. Binary conversion can yield the input
   specifications used by the exported model.
+- ONNX exports preserve the rounding from explicit bfloat16 casts on
+  opset 13 or newer, including when computations return to float32.
