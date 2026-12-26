@@ -372,6 +372,7 @@ class MlxTestTask
     FileUtils.cp(File.join(REPO_ROOT, "mlx.gemspec"), File.join(run_root, "mlx.gemspec"))
     FileUtils.ln_s(File.join(REPO_ROOT, "test"), File.join(run_root, "test"))
     FileUtils.ln_s(File.join(full_gem_path, "lib"), File.join(run_root, "lib"))
+    FileUtils.ln_s(File.join(full_gem_path, "bin"), File.join(run_root, "bin"))
 
     if Dir.exist?(installed_ext_mlx_dir)
       Dir.glob(File.join(installed_ext_mlx_dir, "*"), File::FNM_DOTMATCH).each do |path|

@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "../support/test_helper"
-require_relative "../../lib/mlx"
+require File.join(RUBY_ROOT, "lib", "mlx")
 
 # Use one process per group to amortize Python startup. The ordinary Ruby
 # regression tests can also be run on machines without the Python package.

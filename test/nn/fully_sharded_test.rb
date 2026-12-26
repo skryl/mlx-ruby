@@ -2,7 +2,7 @@
 
 require "socket"
 require_relative "../support/test_helper"
-require_relative "../../lib/mlx"
+require File.join(RUBY_ROOT, "lib", "mlx")
 
 class FullyShardedTest < Minitest::Test
   WORKER = <<~'RUBY'

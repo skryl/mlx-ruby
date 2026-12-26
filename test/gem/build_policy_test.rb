@@ -4,6 +4,10 @@ require_relative "../support/test_helper"
 
 class TestHelperBuildPolicyTest < Minitest::Test
   def setup
+    # Exercise the build decision itself even under rake test:gem. The
+    # installed-gem runner normally bypasses all native build checks.
+    @skip_native_build = ENV.delete("MLX_TEST_SKIP_NATIVE_BUILD")
+    @force_rebuild = ENV.delete("MLX_RUBY_FORCE_REBUILD")
     @singleton = class << TestSupport
       self
     end
@@ -20,7 +24,8 @@ class TestHelperBuildPolicyTest < Minitest::Test
       @singleton.remove_method(backup)
     end
     TestSupport.instance_variable_set(:@native_built, nil)
-    ENV.delete("MLX_RUBY_FORCE_REBUILD")
+    ENV["MLX_TEST_SKIP_NATIVE_BUILD"] = @skip_native_build
+    ENV["MLX_RUBY_FORCE_REBUILD"] = @force_rebuild
   end
 
   def test_build_native_extension_reuses_loadable_bundle_without_sources

@@ -3,7 +3,7 @@
 require "pathname"
 require "stringio"
 require_relative "../support/test_helper"
-require_relative "../../lib/mlx"
+require File.join(RUBY_ROOT, "lib", "mlx")
 
 class ModuleMappingTest < Minitest::Test
   M = MLX::Core

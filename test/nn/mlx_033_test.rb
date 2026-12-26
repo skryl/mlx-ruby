@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "../support/test_helper"
-require_relative "../../lib/mlx"
+require File.join(RUBY_ROOT, "lib", "mlx")
 
 class Mlx033NNTest < Minitest::Test
   M = MLX::Core

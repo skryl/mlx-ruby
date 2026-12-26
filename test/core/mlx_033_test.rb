@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "../support/test_helper"
-require_relative "../../lib/mlx"
+require File.join(RUBY_ROOT, "lib", "mlx")
 
 # Reference values use mlx==0.33.0 on CPU. Keep this suite runnable without Python.
 class Mlx033Test < Minitest::Test

@@ -1,7 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "../support/test_helper"
-require_relative "../../lib/mlx"
+require File.join(RUBY_ROOT, "lib", "mlx")
 
 class ExtensionTest < Minitest::Test
   E = MLX::Extension
@@ -11,7 +11,7 @@ class ExtensionTest < Minitest::Test
   end
 
   def test_mlx_command_reports_installed_version_and_cmake_directory
-    root = File.expand_path("../..", __dir__)
+    root = RUBY_ROOT
     spec = Gem::Specification.load(File.join(root, "mlx.gemspec"))
     assert_includes spec.executables, "mlx"
     assert_includes spec.files, "bin/mlx"
