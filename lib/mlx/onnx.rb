@@ -120,6 +120,8 @@ module MLX
       content
     end
 
+    # Returns the path and optionally yields the converted graph's input
+    # specs. This allows stream consumers to build a manifest in one pass.
     def graph_ir_to_onnx(
       target_path,
       ir_source,
@@ -127,7 +129,8 @@ module MLX
       model_name: "mlx_graph",
       external_data: false,
       external_data_file: nil,
-      external_data_size_threshold: 1024
+      external_data_size_threshold: 1024,
+      &input_specs
     )
       ensure_native_graph_ir!
       assert_boolean!(external_data, "external_data")
@@ -140,7 +143,8 @@ module MLX
           model_name,
           external_data,
           external_data_file,
-          external_data_size_threshold
+          external_data_size_threshold,
+          &input_specs
         )
         unless written.is_a?(String)
           raise TypeError, "MLX::ONNX::Native.graph_ir_to_onnx must return String path"

@@ -378,7 +378,9 @@ static OrderedJson parse_ir_source_payload(VALUE source) {
     return parse_json_payload_from_string(raw, "graph ir string");
   }
 
-  if (rb_respond_to(source, rb_intern("to_path"))) {
+  // Ruby IO can expose to_path even for an anonymous pipe. Read from
+  // the open stream at its current position instead of reopening it.
+  if (!rb_obj_is_kind_of(source, rb_cIO) && rb_respond_to(source, rb_intern("to_path"))) {
     VALUE path_value = rb_funcall(source, rb_intern("to_path"), 0);
     const std::string path = std_string_from_ruby(path_value);
     if (path.empty()) {
@@ -629,8 +631,12 @@ static std::string write_onnx_binary_from_payload(
     const OrderedJson& payload,
     int64_t opset,
     const std::string& model_name,
-    const mlx::onnx::OnnxBinaryWriteOptions& options) {
+    const mlx::onnx::OnnxBinaryWriteOptions& options,
+    VALUE* input_specs = nullptr) {
   const auto onnx_payload = build_onnx_stub_payload(payload, opset, model_name);
+  if (input_specs) {
+    *input_specs = ruby_value_from_ordered_json(onnx_payload.at("graph").at("inputs"));
+  }
   const auto artifact =
       mlx::onnx::build_onnx_binary_artifact_from_stub(
           onnx_payload, options);
@@ -815,6 +821,8 @@ static VALUE onnx_native_graph_ir_to_onnx(
     VALUE external_data,
     VALUE external_data_file,
     VALUE external_data_size_threshold) {
+  VALUE inputs = Qnil;
+  VALUE written = Qnil;
   try {
     const auto target = ruby_path_string(target_path, "graph_ir_to_onnx");
     const auto options = normalize_onnx_binary_write_options(
@@ -825,12 +833,17 @@ static VALUE onnx_native_graph_ir_to_onnx(
     const auto opset_int = normalize_positive_integer(opset, "opset");
     const auto model_name_str = non_empty_model_name(model_name);
     const auto payload = parse_ir_source_payload(ir_source);
-    return ruby_string_from_std(write_onnx_binary_from_payload(
-        target, payload, opset_int, model_name_str, options));
+    written = ruby_string_from_std(write_onnx_binary_from_payload(
+        target, payload, opset_int, model_name_str, options, rb_block_given_p() ? &inputs : nullptr));
   } catch (const std::exception& error) {
     raise_onnx_native_exception(error);
     return Qnil;
   }
+  // Release the graph and binary buffers before invoking Ruby code.
+  if (!NIL_P(inputs)) {
+    rb_yield(inputs);
+  }
+  return written;
 }
 
 static VALUE onnx_native_graph_ir_compatibility_report_json(int argc, VALUE* argv, VALUE) {

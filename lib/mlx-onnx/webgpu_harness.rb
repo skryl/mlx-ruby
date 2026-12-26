@@ -37,11 +37,7 @@ module MLX
         FileUtils.mkdir_p(output_dir)
         model_filename = "model.onnx"
         model_path = File.join(output_dir, model_filename)
-        onnx_json = MLX::ONNX.graph_ir_to_onnx_json(
-          payload_or_source,
-          opset: opset,
-          model_name: model_name
-        )
+        input_specs = nil
         MLX::ONNX.graph_ir_to_onnx(
           model_path,
           payload_or_source,
@@ -50,10 +46,7 @@ module MLX
           external_data: external_data,
           external_data_size_threshold: external_data_size_threshold,
           external_data_file: external_data_file
-        )
-
-        stub = JSON.parse(onnx_json)
-        input_specs = stub.fetch("graph").fetch("inputs")
+        ) { |specs| input_specs = specs }
         input_examples = build_input_examples(input_specs)
 
         manifest = {
