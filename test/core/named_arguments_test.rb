@@ -39,7 +39,7 @@ class NamedArgumentsTest < Minitest::Test
 
   def test_namespaces_and_transforms
     x = M.eye(2)
-    assert_equal x.to_a, M::Linalg.solve(a: x, b: x).to_a
+    assert_equal x.to_a, M::Linalg.solve(a: x, b: x, stream: M.cpu).to_a
     assert_equal M::FFT.fft(x).to_a, M::FFT.fft(a: x, axis: 1).to_a
     r = M::Random
     key = r.key(seed: 1)

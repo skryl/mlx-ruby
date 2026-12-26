@@ -1617,7 +1617,7 @@ module MLX
         if other.is_a?(MLX::Core::Array)
           [other, self]
         elsif other.is_a?(::Numeric)
-          [Core.array(other, Core.result_type(dtype, other)), self]
+          [scalar_operand(other), self]
         else
           raise TypeError, "#{other.class} can't be coerced into MLX::Core::Array"
         end

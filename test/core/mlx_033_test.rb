@@ -110,6 +110,7 @@ class Mlx033Test < Minitest::Test
     cs = @a.cumsum(axis: 0, reverse: true, inclusive: false, dtype: M.float64, stream: M.cpu)
     assert_equal :float64, cs.dtype.name
     assert_equal [[3, 4], [0, 0]], cs.to_a
+    assert_equal [[3, 0], [4, 0]], M.transpose(cs, stream: M.cpu).to_a
     assert_equal [true, false], M.logical_xor(M.array([true, false]), false).to_a
     assert_equal [true, false, false], M.signbit(M.array([-0.0, 0.0, 1.0])).to_a
     assert_equal [-2, 1], M.trunc(M.array([-2.7, 1.7])).to_a
@@ -133,7 +134,7 @@ class Mlx033Test < Minitest::Test
 
   def test_linalg
     assert_in_delta(-2, M::Linalg.det(@a, stream: M.cpu).item, 1e-5)
-    sign, logabsdet = M::Linalg.slogdet(@a)
+    sign, logabsdet = M::Linalg.slogdet(@a, stream: M.cpu)
     assert_equal(-1, sign.item)
     assert_in_delta Math.log(2), logabsdet.item, 1e-5
     assert_in_delta Math.sqrt(30), M::Linalg.matrix_norm(@a).item, 1e-5

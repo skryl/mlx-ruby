@@ -828,14 +828,16 @@ static mx::array operand_from_ruby(VALUE value, mx::Dtype dtype) {
   if (RB_FLOAT_TYPE_P(value) && !mx::issubdtype(dtype, mx::floating))
     dtype = mx::float32;
   if (RB_INTEGER_TYPE_P(value)) {
-    if (dtype == mx::bool_)
-      dtype = mx::int32;
+    // As in MLX Python, range-check an integer tensor's operands before
+    // promoting the special case of a boolean tensor to int32.
     if (mx::issubdtype(dtype, mx::integer) && dtype.size() < 8) {
       const auto info = mx::iinfo(dtype);
       const auto number = NUM2LL(value);
       if (number < info.min || number > static_cast<int64_t>(info.max))
         throw std::invalid_argument("Integer operand outside dtype range");
     }
+    if (dtype == mx::bool_)
+      dtype = mx::int32;
   }
   return scalar_array_from_ruby(value, dtype);
 }
@@ -2346,7 +2348,9 @@ static VALUE array_to_a(VALUE self) {
     if (wrapper->array.ndim() == 1) {
       wrapper->array.eval();
     } else {
-      flat = mx::contiguous(flat);
+      // Ruby reads host memory. A CPU result (e.g. float64) must remain
+      // readable even when the caller has switched back to a GPU stream.
+      flat = mx::contiguous(flat, false, mx::Device::cpu);
       flat.eval();
     }
 
@@ -2453,6 +2457,15 @@ static VALUE array_to_s(VALUE self) {
 
   const auto value = out.str();
   return rb_utf8_str_new(value.c_str(), static_cast<long>(value.size()));
+}
+
+static VALUE array_scalar_operand(VALUE self, VALUE other) {
+  try {
+    return array_wrap(operand_from_ruby(other, array_unwrap(self).dtype()));
+  } catch (const std::exception& error) {
+    raise_std_exception(error);
+    return Qnil;
+  }
 }
 
 static VALUE array_binary_op(VALUE self, VALUE other, const std::function<mx::array(mx::array, mx::array)>& op) {
@@ -9412,6 +9425,8 @@ extern "C" void Init_native(void) {
   rb_define_singleton_method(mCore, "copy", RUBY_METHOD_FUNC(core_copy), 1);
   rb_define_method(cArray, "item", RUBY_METHOD_FUNC(array_item), 0);
   rb_define_method(cArray, "to_a", RUBY_METHOD_FUNC(array_to_a), 0);
+  rb_define_private_method(
+      cArray, "scalar_operand", RUBY_METHOD_FUNC(array_scalar_operand), 1);
   rb_define_method(cArray, "+", RUBY_METHOD_FUNC(array_add), 1);
   rb_define_method(cArray, "-", RUBY_METHOD_FUNC(array_subtract), 1);
   rb_define_method(cArray, "*", RUBY_METHOD_FUNC(array_multiply), 1);

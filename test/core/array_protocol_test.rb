@@ -36,6 +36,24 @@ class ArrayProtocolTest < Minitest::Test
     assert_raises(TypeError) { M.array(1).length }
   end
 
+  def test_integer_overflow_is_checked_on_both_sides
+    [[M.int8, 128], [M.uint8, -1], [M.int32, 2**32 + 5]].each do |type, value|
+      x = M.array(1, type)
+      assert_raises(RuntimeError) { x + value }
+      assert_raises(RuntimeError) { value + x }
+      assert_raises(RuntimeError) { value < x }
+      assert_raises(RuntimeError) { M.add(value, x) }
+    end
+
+    # A Python integer combined with a boolean promotes to int32.
+    flag = M.array(true)
+    large = 2**32 + 5
+    [flag + large, large + flag, M.add(large, flag)].each do |result|
+      assert_equal M.int32, result.dtype
+      assert_equal 6, result.item
+    end
+  end
+
   def test_copy_and_conversion
     dup = @x.dup
     assert_equal @x.to_a, dup.to_a
