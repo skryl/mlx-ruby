@@ -110,7 +110,10 @@ module MLX
       scoped :conv_general, 2, stride: 1, padding: 0, kernel_dilation: 1, input_dilation: 1, groups: 1, flip: false
       operation :synchronize, 0, stream: nil
       operation :device_info, 0, d: nil
-      operation :exporter, 2, shapeless: false, metadata: nil
+      def exporter(file, fun, flexible = false, info = nil, shapeless: flexible, metadata: info, &block)
+        context = super(file, fun, shapeless, metadata)
+        block ? context.with(&block) : context
+      end
 
       UNSET = Object.new.freeze
       private_constant :UNSET
@@ -310,20 +313,64 @@ module MLX
         super(precision)
       end
 
-      def printoptions(value = -1, precision: value)
-        previous = get_printoptions
-        set_printoptions(precision)
-        begin
-          yield
-        ensure
-          set_printoptions(previous.precision)
-        end
+      def printoptions(value = -1, precision: value, &block)
+        context = PrintOptionsContext.new(precision)
+        block ? context.with(&block) : context
       end
     end
 
-    PrintOptions = Data.define(:precision)
+    class PrintOptions < Struct.new(:precision)
+      def initialize(value = -1, precision: value)
+        super(precision)
+      end
+    end
+
+    class PrintOptionsContext
+      include Context
+
+      def initialize(precision)
+        @precision = precision
+        @previous = []
+      end
+
+      def enter
+        old = Core.get_printoptions.precision
+        Core.set_printoptions(@precision)
+        @previous << old
+        self
+      end
+
+      def exit(*)
+        Core.set_printoptions(@previous.pop) unless @previous.empty?
+      end
+    end
 
     module Config
+      class ScopedUpdate
+        include Context
+
+        def initialize(configs)
+          @configs = configs.to_a
+          @scopes = []
+        end
+
+        def enter
+          @scopes << [Thread.current, Core.config_scoped_update(@configs)]
+          self
+        end
+
+        def exit(*)
+          return if @scopes.empty?
+
+          thread, token = @scopes.last
+          raise ThreadError, "configuration must be restored on the entering thread" unless thread == Thread.current
+
+          Core.__send__(:finish_config_scope, token)
+          @scopes.pop
+          nil
+        end
+      end
+
       module_function
 
       def get(name, default_value = 0)
@@ -335,7 +382,7 @@ module MLX
       end
 
       def scoped_update(**configs, &block)
-        raise ArgumentError, "a block is required" unless block
+        return ScopedUpdate.new(configs) unless block
 
         Core.config_scoped_update(configs.to_a, &block)
       end

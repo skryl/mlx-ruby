@@ -21,6 +21,18 @@ module MLX
       end
     end
 
+    module DtypeCategory
+      %i[complexfloating floating inexact signedinteger unsignedinteger integer number generic].each do |category|
+        define_singleton_method(category) { Core.public_send(category) }
+      end
+    end
+
+    module DLPackCompatible
+      def self.===(object)
+        object.respond_to?(:__dlpack__) && object.respond_to?(:__dlpack_device__)
+      end
+    end
+
     class Finfo
       FLOAT_INFO = {
         "float16" => { min: -65_504.0, max: 65_504.0, eps: 9.765625e-4 },
@@ -312,28 +324,68 @@ module MLX
       private_constant :Trace
     end
 
+    # The block forms are the idiomatic way to guarantee restoration. Explicit
+    # enter and exit are also useful for code that manages several resources.
+    module Context
+      def __enter__
+        enter
+      end
+
+      def __exit__(*args)
+        exit(*args)
+      end
+
+      def with
+        enter
+        begin
+          yield self
+        ensure
+          exit
+        end
+      end
+    end
+    private_constant :Context
+
     class StreamContext
-      def initialize(target)
-        @target = target
-        @previous_device = nil
-        @previous_stream = nil
+      include Context
+
+      def initialize(target = nil, s: target)
+        raise ArgumentError, "expected a stream or device" if s.nil?
+
+        @target = s
+        @previous = []
       end
 
       def enter
-        @previous_device = MLX::Core.default_device
-        @previous_stream = MLX::Core.default_stream(@previous_device)
-        MLX::Core.native_stream(@target)
+        device = Core.default_device
+        previous = [Thread.current, device, Core.default_stream(device)]
+        Core.native_stream(@target)
+        @previous << previous
         self
       end
 
       def exit(*)
-        return self if @previous_device.nil?
+        return self if @previous.empty?
 
-        MLX::Core.set_default_device(@previous_device)
-        MLX::Core.set_default_stream(@previous_stream)
-        @previous_device = nil
-        @previous_stream = nil
+        thread, device, stream = @previous.last
+        raise ThreadError, "stream must be restored on the entering thread" unless thread == Thread.current
+
+        Core.set_default_device(device)
+        Core.set_default_stream(stream)
+        @previous.pop
         self
+      end
+    end
+
+    class FunctionExporter
+      include Context
+
+      def enter
+        self
+      end
+
+      def exit(*)
+        close
       end
     end
 
@@ -1196,6 +1248,14 @@ module MLX
     end
 
     class Device
+      def self.new(kind = nil, number = 0, type: kind, index: number)
+        super(type, index)
+      end
+
+      def hash
+        [type, index].hash
+      end
+
       alias_method :native_equal, :== if method_defined?(:==) && !method_defined?(:native_equal)
 
       def ==(other)
@@ -1207,10 +1267,18 @@ module MLX
       end
 
       remove_method(:eql?) if method_defined?(:eql?) && instance_method(:eql?).owner == self
-      alias_method :eql?, :==
+      alias_method :eql?, :native_equal
+    end
+
+    class Stream
+      def hash
+        [is_a?(ThreadLocalStream), index, device].hash
+      end
     end
 
     class Array
+      include DLPackCompatible
+
       EPSILON_BY_DTYPE = {
         "float16" => 9.765625e-4,
         "bfloat16" => 7.8125e-3,

@@ -252,7 +252,7 @@ module MLX
       inputs %i[s], :stream
       inputs %i[limit], :set_memory_limit, :set_cache_limit, :set_wired_limit
       inputs %i[path], :metal_start_capture
-      inputs %i[name], :get, on: Config
+      inputs %i[name default_value], :get, on: Config
       inputs %i[name value], :update, on: Config
 
       inputs %i[a], :fft, :ifft, :fft2, :ifft2, :fftn, :ifftn, :rfft, :irfft, :rfft2, :irfft2,

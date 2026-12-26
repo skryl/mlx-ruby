@@ -2072,7 +2072,9 @@ static VALUE stream_device(VALUE self) {
 }
 
 static VALUE stream_equal(VALUE self, VALUE other) {
-  if (!rb_obj_is_kind_of(other, cStream)) {
+  if (!rb_obj_is_kind_of(other, cStream) ||
+      rb_obj_is_kind_of(self, cThreadLocalStream) !=
+          rb_obj_is_kind_of(other, cThreadLocalStream)) {
     return Qfalse;
   }
 
@@ -2089,8 +2091,10 @@ static VALUE stream_to_s(VALUE self) {
   TypedData_Get_Struct(self, StreamWrapper, &stream_data_type, wrapper);
 
   std::ostringstream out;
-  out << "#<MLX::Core::Stream index=" << wrapper->stream.index
-      << " device=:"
+  out << "#<MLX::Core::"
+      << (rb_obj_is_kind_of(self, cThreadLocalStream) ? "ThreadLocalStream"
+                                                      : "Stream")
+      << " index=" << wrapper->stream.index << " device=:"
       << (wrapper->stream.device.type == mx::Device::cpu ? "cpu" : "gpu")
       << ">";
 
@@ -8734,6 +8738,26 @@ static VALUE core_config_update(VALUE, VALUE name, VALUE value) {
   });
 }
 
+// A manually entered configuration must be destroyed on its own thread.
+// Initialize MLX's thread-local list before this registry so that remaining
+// scopes are destroyed before that list on thread exit.
+static auto& manual_config_scopes() {
+  using Scopes =
+      std::unordered_map<uint64_t, std::unique_ptr<mx::config::ScopedUpdate>>;
+  thread_local Scopes scopes = [] {
+    mx::config::ScopedUpdate initialize(mx::config::ConfigDict{});
+    return Scopes{};
+  }();
+  return scopes;
+}
+
+static VALUE core_finish_config_scope(VALUE, VALUE token) {
+  auto& scopes = manual_config_scopes();
+  if (!scopes.erase(NUM2ULL(token)))
+    rb_raise(rb_eRuntimeError, "No configuration scope on this thread");
+  return Qnil;
+}
+
 static VALUE core_config_scoped_update(VALUE, VALUE configs) {
   int state = 0;
   VALUE result = Qnil;
@@ -8746,6 +8770,13 @@ static VALUE core_config_scoped_update(VALUE, VALUE configs) {
       values.emplace_back(
           string_from_ruby(rb_ary_entry(pair, 0)),
           NUM2INT(rb_ary_entry(pair, 1)));
+    }
+    if (!rb_block_given_p()) {
+      thread_local uint64_t next_token = 0;
+      auto token = ++next_token;
+      manual_config_scopes().emplace(
+          token, std::make_unique<mx::config::ScopedUpdate>(std::move(values)));
+      return ULL2NUM(token);
     }
     auto scope = mx::config::scoped_update(std::move(values));
     result = rb_protect(core_stream_yield, Qnil, &state);
@@ -9102,6 +9133,11 @@ extern "C" void Init_native(void) {
       mCore, "get_printoptions", RUBY_METHOD_FUNC(core_get_printoptions), 0);
   rb_define_singleton_method(
       mCore, "set_printoptions", RUBY_METHOD_FUNC(core_set_printoptions), 1);
+  rb_define_private_method(
+      rb_singleton_class(mCore),
+      "finish_config_scope",
+      RUBY_METHOD_FUNC(core_finish_config_scope),
+      1);
   rb_define_singleton_method(
       mCore, "config_get", RUBY_METHOD_FUNC(core_config_get), 2);
   rb_define_singleton_method(
