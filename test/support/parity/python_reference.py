@@ -62,7 +62,12 @@ def operand(value):
         return value
     dtype = getattr(mx, value["dtype"])
     if "values" in value:
-        return mx.array(value["values"], dtype=dtype).reshape(value["shape"])
+        values = value["values"]
+        if dtype == mx.complex64:
+            values = [complex(*v) for v in values]
+        else:
+            values = [float(v) if isinstance(v, str) else v for v in values]
+        return mx.array(values, dtype=dtype).reshape(value["shape"])
     return dtype
 
 
@@ -77,6 +82,8 @@ def scalar(value):
 def result(value):
     if isinstance(value, (tuple, list)):
         return [result(item) for item in value]
+    if isinstance(value, mx.Dtype):
+        return str(value).split(".")[-1]
     if isinstance(value, mx.array):
         return {
             "dtype": str(value.dtype).split(".")[-1],
@@ -117,6 +124,8 @@ def run(module, name, args, options):
     if module == "layer":
         mx.random.seed(1729)
         layer = getattr(nn, name)(**{k: operand(v) for k, v in options.items()})
+        if name == "QQLinear":
+            layer.eval()
         output = layer(*operand(args))
         return result((output, sorted(tree_flatten(layer.parameters())), mx.random.state[0]))
     if module is optim:

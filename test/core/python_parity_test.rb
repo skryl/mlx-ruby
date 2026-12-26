@@ -107,6 +107,70 @@ class PythonParityTest < Minitest::Test
     end
   end
 
+  def test_array_layout_casts_and_dtype_rules
+    compare do
+      a = M.arange(12).reshape(3, 4)
+      v = M.array([-2.5, 0.0, 0.75, 2.0])
+      check(:array, [[1, 2], [3, 4]], dtype: M.float32)
+      check(:asarray, a, dtype: M.int16, copy: true)
+      check(:from_dlpack, a, copy: true)
+      check(:full, [2, 3], 1.25, dtype: M.float16)
+      check(:identity, 3, dtype: M.int64)
+      check(:squeeze, a.reshape(1, 3, 1, 4), axis: [0, 2])
+      check(:moveaxis, a, 0, -1)
+      check(:swapaxes, a, 1, 0)
+      check(:transpose, a)
+      check(:matrix_transpose, a)
+      check(:permute_dims, a, [1, 0])
+      check(:broadcast_shapes, [2, 1, 3], [2, 3])
+      check(:broadcast_to, v, [3, 4])
+      check(:concat, [a, a], axis: 1)
+      check(:as_strided, a, shape: [2, 3], strides: [4, 1], offset: 1)
+      check(:contiguous, a.T)
+      check(:astype, a, M.float16)
+      check(:view, a, M.uint8)
+      check(:depends, [a, v], [v.sum])
+      check(:nan_to_num, M.array([Float::NAN, Float::INFINITY, -Float::INFINITY]), nan: 3, posinf: 4, neginf: -2)
+      check(:to_fp8, v)
+      check(:from_fp8, M.to_fp8(v), dtype: M.float16)
+      %i[atleast_1d atleast_2d atleast_3d].each { |name| check(name, M.array(0), v, a) }
+      check(:isdtype, M.int16, "signed integer")
+      check(:issubdtype, M.float16, M.float32)
+      check(:can_cast, M.float16, M.float32)
+      check(:result_type, a, v)
+    end
+  end
+
+  def test_convolutions_and_matrix_products
+    compare do
+      x = M.arange(12, dtype: M.float32).reshape(3, 4) / 8
+      y = M.arange(8, dtype: M.float32).reshape(4, 2) / 4
+      %i[matmul kron].each { |name| check(name, x, y) }
+      %i[tril triu diagonal trace].each { |name| check(name, x) }
+      check(:diag, x[1], k: -1)
+      check(:matrix_norm, x)
+      check(:tensordot, x, y, axes: [[1], [0]])
+      check(:vecdot, x, x + 0.5, axis: -1)
+      check(:inner, x, x[0])
+      check(:outer, x[0], y[0])
+      check(:addmm, y[0], x, y, alpha: 0.25, beta: 0.75)
+      check(:block_masked_mm, x, y, block_size: 32, mask_out: M.array([[true]]))
+      check(:segmented_mm, x, y, M.array([[0, 1], [1, 4]], M.uint32))
+      indices = M.array([1, 0], M.uint32)
+      check(:gather_mm, M.stack([x, -x]), y, lhs_indices: indices)
+      check(:hadamard_transform, x, scale: 0.5)
+      %i[einsum einsum_path].each { |name| check(name, "ik,kj->ij", x, y) }
+      check(:convolve, x[0], y[0], mode: "same")
+      (1..3).each do |rank|
+        input = M.arange(3**rank, dtype: M.float32).reshape(1, *[3] * rank, 1)
+        kernel = M.arange(2**rank, dtype: M.float32).reshape(1, *[2] * rank, 1)
+        check(:"conv#{rank}d", input, kernel, stride: 2, padding: 1)
+        check(:"conv_transpose#{rank}d", input, kernel, stride: 2, padding: 1, output_padding: 1)
+        check(:conv_general, input, kernel, padding: 1, kernel_dilation: 2, flip: true)
+      end
+    end
+  end
+
   def test_linalg_and_fourier_transforms
     compare do
       a = M.array([[3.0, 1], [1, 2]])
@@ -114,6 +178,13 @@ class PythonParityTest < Minitest::Test
       %i[det slogdet inv pinv matrix_transpose norm matrix_norm eigvalsh cholesky].each do |name|
         check(name, a, namespace: :linalg)
       end
+      %i[lu lu_factor qr].each { |name| check(name, a, namespace: :linalg) }
+      check(:tri_inv, M.tril(a), namespace: :linalg)
+      check(:cross, M.array([1.0, -1, 2]), M.array([2.0, 1, 0]), namespace: :linalg)
+      check(:outer, b, b, namespace: :linalg)
+      check(:tensordot, a, b, axes: 1, namespace: :linalg)
+      # Use a diagonal matrix to avoid backend-dependent rotations of eigenspaces.
+      %i[eig eigvals eigh].each { |name| check(name, M.diag(b), namespace: :linalg) }
       check(:cholesky_inv, M::Linalg.cholesky(a, upper: true), upper: true, namespace: :linalg)
       check(:eigvalsh, a, UPLO: "U", namespace: :linalg)
       check(:solve, a, b, namespace: :linalg)
@@ -129,7 +200,10 @@ class PythonParityTest < Minitest::Test
       end
       %i[fftshift ifftshift].each { |name| check(name, a, axes: 0, namespace: :fft) }
       %i[fftfreq rfftfreq].each { |name| check(name, 5, d: 0.5, namespace: :fft) }
-      check(:stft, M.arange(10, dtype: M.float32), n_fft: 4, hop_length: 2, namespace: :fft)
+      signal = M.arange(10, dtype: M.float32)
+      check(:stft, signal, n_fft: 4, hop_length: 2, namespace: :fft)
+      spectrum = M::FFT.stft(signal, n_fft: 4, hop_length: 2)
+      check(:istft, spectrum, n_fft: 4, hop_length: 2, length: signal.size, namespace: :fft)
     end
   end
 
@@ -171,6 +245,10 @@ class PythonParityTest < Minitest::Test
         check(:quantize, weights, mode: mode)
         packed = M.quantize(weights, mode: mode)
         check(:dequantize, *packed, mode: mode)
+        check(:quantized_matmul, weights, *packed, mode: mode)
+        check(:qqmm, weights, *packed, mode: mode) unless mode == "affine"
+        batch = M.quantize(M.stack([weights, -weights]), mode: mode)
+        check(:gather_qmm, weights, *batch, mode: mode, rhs_indices: M.array([1, 0]))
       end
     end
   end
@@ -242,6 +320,7 @@ class PythonParityTest < Minitest::Test
       check_layer(:QuantizedEmbedding, M.array([1, 0, 2]), num_embeddings: 4, dims: 64)
       %w[mxfp4 nvfp4 mxfp8].each do |mode|
         check_layer(:QuantizedLinear, x, input_dims: 64, output_dims: 4, bias: false, mode: mode)
+        check_layer(:QQLinear, x, input_dims: 64, output_dims: 4, mode: mode)
       end
     end
   end
@@ -294,6 +373,8 @@ class PythonParityTest < Minitest::Test
       check_layer(:MultiHeadAttention, x, x, x, dims: 4, num_heads: 2, bias: true)
       check_layer(:TransformerEncoderLayer, x, nil, dims: 4, num_heads: 2, mlp_dims: 8)
       check_layer(:TransformerDecoderLayer, x, x, nil, nil, dims: 4, num_heads: 2, norm_first: false)
+      check_layer(:TransformerEncoder, x, nil, num_layers: 2, dims: 4, num_heads: 2, checkpoint: true)
+      check_layer(:TransformerDecoder, x, x, nil, nil, num_layers: 2, dims: 4, num_heads: 2, checkpoint: true)
       check_layer(:Transformer, x, x, nil, nil, nil, dims: 4, num_heads: 2, mlp_dims: 8,
                   num_encoder_layers: 1, num_decoder_layers: 1)
     end
@@ -325,6 +406,7 @@ class PythonParityTest < Minitest::Test
 
   def layer_result(name, *inputs, **options)
     layer = MLX::NN.const_get(name).new(**options)
+    layer.eval if name == :QQLinear # CPU kernels require packed weights.
     output = layer.call(*inputs)
     parameters = MLX::Utils.tree_flatten(layer.parameters).sort_by(&:first)
     [output, parameters, M::Random.state.first]
@@ -395,7 +477,15 @@ class PythonParityTest < Minitest::Test
 
   def operand(value)
     case value
-    when M::Array then { dtype: value.dtype.name, shape: value.shape, values: value.to_a }
+    when M::Array
+      values = [value.to_a].flatten.map do |v|
+        case v
+        when Complex then [v.real, v.imaginary]
+        when Float then v.finite? ? v : v.to_s
+        else v
+        end
+      end
+      { dtype: value.dtype.name, shape: value.shape, values: values }
     when M::Dtype then { dtype: value.name }
     when Array then value.map { |x| operand(x) }
     when Hash then value.transform_values { |x| operand(x) }
@@ -404,6 +494,7 @@ class PythonParityTest < Minitest::Test
   end
 
   def compare_result(expected, actual, label)
+    actual = actual.name.to_s.delete_suffix("_") if actual.is_a?(M::Dtype)
     case expected
     when Hash
       assert_instance_of M::Array, actual, label
