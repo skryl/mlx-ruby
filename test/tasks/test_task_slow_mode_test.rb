@@ -38,6 +38,14 @@ class TestTaskSlowModeTest < Minitest::Test
     assert_equal [["cpu", true], ["gpu", true]], calls
   end
 
+  def test_missing_release_artifact_cannot_fall_back_to_a_source_build
+    Dir.mktmpdir do |dir|
+      artifact = File.join(dir, "missing.gem")
+      error = assert_raises(ArgumentError) { MlxTestTask.run_installed_gem_test_suite!(artifact: artifact) }
+      assert_includes error.message, artifact
+    end
+  end
+
   def test_with_include_slow_tests_sets_and_restores_environment_when_enabled
     ENV["MLX_TEST_INCLUDE_SLOW"] = "0"
     MlxTestTask.with_include_slow_tests(true) do

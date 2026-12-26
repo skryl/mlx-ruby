@@ -118,10 +118,13 @@ class MlxTestTask
     raise "Strict test run failed."
   end
 
-  def self.run_installed_gem_test_suite!
+  def self.run_installed_gem_test_suite!(artifact: ENV["MLX_TEST_GEM_PATH"])
+    if artifact && !File.file?(artifact)
+      raise ArgumentError, "Gem artifact does not exist: #{artifact}"
+    end
     Dir.mktmpdir("mlx-ruby-gem-test-") do |tmp_dir|
       gem_home = File.join(tmp_dir, "gems")
-      gem_file = File.join(tmp_dir, "mlx.gem")
+      gem_file = artifact ? File.expand_path(artifact) : File.join(tmp_dir, "mlx.gem")
       run_root = File.join(tmp_dir, "ruby")
       cache_home = File.join(tmp_dir, "cache")
       clang_module_cache = File.join(cache_home, "clang", "ModuleCache")
@@ -139,7 +142,9 @@ class MlxTestTask
       )
 
       install_gemspec_development_dependencies!(File.join(REPO_ROOT, "mlx.gemspec"), env: gem_env, chdir: REPO_ROOT)
-      run_command!(["gem", "build", "mlx.gemspec", "--output", gem_file], env: gem_env, chdir: REPO_ROOT)
+      unless artifact
+        run_command!(["gem", "build", "mlx.gemspec", "--output", gem_file], env: gem_env, chdir: REPO_ROOT)
+      end
       run_command!(["gem", "install", "--local", "--no-document", gem_file], env: gem_env, chdir: REPO_ROOT)
 
       spec_info_script = <<~'RUBY'

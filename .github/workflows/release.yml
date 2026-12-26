@@ -4,8 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Dry run (build only, do not publish)"
-        required: false
+        description: "Build and test only. Clear this option to publish to RubyGems."
+        required: true
+        default: true
         type: boolean
 
 permissions:
@@ -13,11 +14,17 @@ permissions:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    env:
+      CMAKE_BUILD_PARALLEL_LEVEL: 2
+      MLX_TEST_TIMEOUT: '120'
+      DOCS_TEST_CHILD_TIMEOUT: '90'
+      OPENBLAS_NUM_THREADS: '1'
     steps:
       - uses: actions/checkout@v6
         with:
-          submodules: true
+          submodules: recursive
+          persist-credentials: false
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: "3.3"
@@ -25,6 +32,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
       - name: Verify submodule checkout
         run: |
           set -euo pipefail
@@ -38,24 +48,30 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential libopenblas-dev liblapacke-dev
-          python -m pip install "cmake>=3.25,<4"
+          python -m pip install "cmake>=3.25,<4" ninja
 
       - name: Build native extension
         run: |
           cd ext/mlx
           ruby extconf.rb
           make -j2
-      - name: Install Python reference and test dependencies
-        run: bundle exec rake deps:python
-      - name: Run test suite
+      - name: Install test dependencies
+        run: bundle exec rake deps
+      - name: Run CPU test suite
         env:
           MLX_TEST_REQUIRE_PYTHON: "1"
           RUBYOPT: -W:deprecated -W:performance
-        run: bundle exec rake test:all
+          TESTOPTS: "-v"
+        run: bundle exec rake 'test:all[cpu]'
+      - name: Build gem
+        run: gem build mlx.gemspec --strict
       - name: Smoke test packaged gem install and load
         env:
           TEST: test/gem/gem_test.rb
-        run: bundle exec rake test:gem
+        run: |
+          gems=(mlx-*.gem)
+          test "${#gems[@]}" = 1
+          MLX_TEST_GEM_PATH="${gems[0]}" bundle exec rake test:gem
       - name: Show Ruby crash report (if present)
         if: always()
         run: |
@@ -66,8 +82,6 @@ jobs:
           else
             echo "No Ruby crash report emitted."
           fi
-      - name: Build gem
-        run: gem build mlx.gemspec
       - name: Upload gem artifact
         uses: actions/upload-artifact@v4
         with:
@@ -76,28 +90,21 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: ${{ !inputs.dry_run }}
+    if: ${{ inputs.dry_run == false }}
     needs: build
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
       - uses: actions/download-artifact@v4
         with:
           name: mlx-gem
           path: pkg
       - name: Push to RubyGems
         env:
-          RUBYGEMS_API_KEY: ${{ secrets.RUBYGEMS_API_KEY }}
+          GEM_HOST_API_KEY: ${{ secrets.RUBYGEMS_API_KEY }}
         run: |
           set -euo pipefail
-          if [[ -z "$RUBYGEMS_API_KEY" ]]; then
-            exit 0
-          fi
-          mkdir -p ~/.gem
-          cat > ~/.gem/credentials <<EOF
-          ---
-          :rubygems_api_key: ${RUBYGEMS_API_KEY}
-          EOF
-          chmod 0600 ~/.gem/credentials
-          gem push pkg/mlx-*.gem --key rubygems --host https://rubygems.org
+          : "${GEM_HOST_API_KEY:?RUBYGEMS_API_KEY is missing}"
+          gem push pkg/mlx-*.gem --host https://rubygems.org
