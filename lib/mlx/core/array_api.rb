@@ -100,7 +100,7 @@ module MLX
 
     class << self
       def __version__
-        MLX::VERSION
+        Core.version
       end
 
       def __array_api_version__

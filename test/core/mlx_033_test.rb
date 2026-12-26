@@ -51,6 +51,15 @@ class Mlx033Test < Minitest::Test
     assert_equal 3 + 2i, M.array(3 + 2i).__complex__
   end
 
+  def test_native_mean_handles_empty_and_multiple_axes
+    x = M.arange(8).reshape(2, 2, 2)
+    unchanged = M.mean(x, axis: [])
+    assert_equal M.float32, unchanged.dtype
+    assert_equal x.to_a, unchanged.to_a
+    assert_equal [[[2.5], [4.5]]], x.mean(axis: [0, -1], keepdims: true, stream: M.cpu).to_a
+    assert_raises(ArgumentError) { M.mean(x, axis: [2, -1]) }
+  end
+
   def test_sort_search_and_differences
     data = M.array([3, 1, 3, 2])
     output = M.unique(data, size: 4, return_index: true, return_inverse: true,

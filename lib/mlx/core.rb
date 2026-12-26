@@ -387,12 +387,6 @@ module MLX
       alias_method :native_array, :array if method_defined?(:array) && !method_defined?(:native_array)
       alias_method :native_mean, :mean if method_defined?(:mean) && !method_defined?(:native_mean)
 
-      %i[savez savez_compressed].each do |method_name|
-        if method_defined?(method_name) && instance_method(method_name).owner == self
-          remove_method(method_name)
-        end
-      end
-
       ARRAY_LEAF = :__mlx_array_leaf__
 
       def array(value, positional_dtype = nil, dtype: nil)
@@ -402,16 +396,9 @@ module MLX
       end
 
       def mean(array, dim = nil, positional_keepdims = nil, axis: dim, keepdims: nil, stream: nil)
-        return self.stream(stream) { mean(array, axis, positional_keepdims, keepdims: keepdims) } if stream
         ensure_native!
-        keepdims_v = resolve_keepdims_argument(positional_keepdims, keepdims)
-        reduced = reduce_mean(array, axis)
-        return reduced unless keepdims_v
-
-        normalize_reduction_axes(array, axis).each do |axis_index|
-          reduced = expand_dims(reduced, axis_index)
-        end
-        reduced
+        keepdims = resolve_keepdims_argument(positional_keepdims, keepdims)
+        native_mean(array, axis, keepdims, stream)
       end
 
       def load(file, type = nil, metadata = false, format: type, return_metadata: metadata, stream: nil)
@@ -708,38 +695,6 @@ module MLX
         return !!positional_keepdims unless positional_keepdims.nil?
 
         false
-      end
-
-      def reduce_mean(array, axis)
-        if axis.is_a?(::Array)
-          normalize_reduction_axes(array, axis).reverse_each.reduce(array) do |acc, axis_index|
-            native_mean(acc, axis_index)
-          end
-        else
-          native_mean(array, axis)
-        end
-      end
-
-      def normalize_reduction_axes(array, axis)
-        ndim = array.ndim
-        return (0...ndim).to_a if axis.nil?
-
-        raw_axes = axis.is_a?(::Array) ? axis : [axis]
-        axes = raw_axes.map { |entry| normalize_axis_index(entry, ndim) }.sort
-        raise ArgumentError, "axis contains duplicate values: #{raw_axes.inspect}" if axes.uniq.length != axes.length
-
-        axes
-      end
-
-      def normalize_axis_index(axis, ndim)
-        raise TypeError, "axis entries must be Integer" unless axis.is_a?(::Integer)
-
-        out = axis
-        out += ndim if out.negative?
-        if out.negative? || out >= ndim
-          raise ArgumentError, "axis #{axis} is out of bounds for array of dimension #{ndim}"
-        end
-        out
       end
 
       def path_like?(file)

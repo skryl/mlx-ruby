@@ -54,7 +54,7 @@ class Phase253DeviceMatrixRuntimeTest < Minitest::Test
       $LOAD_PATH.unshift(#{File.join(RUBY_ROOT, "lib").inspect})
       require "mlx"
 
-      available = MLX::Core.respond_to?(:metal_is_available) && MLX::Core.metal_is_available
+      available = MLX::Core.is_available(MLX::Core.gpu)
       puts available ? "true" : "false"
     CODE
 

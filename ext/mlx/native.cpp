@@ -3801,9 +3801,6 @@ static VALUE core_load(int argc, VALUE* argv, VALUE) {
       rethrow_captured_exception(payload.error);
       return array_wrap(payload.output);
     }
-    if (format_v == "npz") {
-      rb_raise(rb_eNotImpError, "npz load is not yet supported in the Ruby binding");
-    }
     if (format_v == "safetensors") {
       auto [arrays, metadata] = mx::load_safetensors(file_v);
       VALUE ruby_arrays = ruby_hash_of_arrays(arrays);
@@ -3869,18 +3866,6 @@ static VALUE core_save_gguf(int argc, VALUE* argv, VALUE) {
     raise_std_exception(error);
     return Qnil;
   }
-}
-
-static VALUE core_savez(int, VALUE*, VALUE) {
-  rb_raise(rb_eNotImpError, "savez is not yet supported in the Ruby binding");
-  return Qnil;
-}
-
-static VALUE core_savez_compressed(int, VALUE*, VALUE) {
-  rb_raise(
-      rb_eNotImpError,
-      "savez_compressed is not yet supported in the Ruby binding");
-  return Qnil;
 }
 
 static VALUE core_inner(VALUE, VALUE a, VALUE b) {
@@ -4238,12 +4223,17 @@ static VALUE core_mean(int argc, VALUE* argv, VALUE) {
   try {
     VALUE array;
     VALUE axis;
-    rb_scan_args(argc, argv, "11", &array, &axis);
+    VALUE keepdims;
+    VALUE stream;
+    rb_scan_args(argc, argv, "13", &array, &axis, &keepdims, &stream);
     auto a = array_unwrap(array);
-    if (NIL_P(axis)) {
-      return array_wrap(mx::mean(a));
-    }
-    return array_wrap(mx::mean(a, NUM2INT(axis), false));
+    auto axes = optional_axis_vector_from_value(axis);
+    auto s = stream_or_device_from_value(stream);
+    return array_wrap(
+        axes ? mx::mean(a, *axes, RTEST(keepdims), s)
+             : mx::mean(a, RTEST(keepdims), s));
+  } catch (const std::invalid_argument& error) {
+    rb_raise(rb_eArgError, "%s", error.what());
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -9007,7 +8997,6 @@ extern "C" void Init_native(void) {
   rb_define_method(cArray, "inspect", RUBY_METHOD_FUNC(array_to_s), 0);
 
   rb_define_singleton_method(mCore, "array", RUBY_METHOD_FUNC(core_array), -1);
-  rb_define_singleton_method(mCore, "asarray", RUBY_METHOD_FUNC(core_array), -1);
   rb_define_singleton_method(mCore, "broadcast_shapes", RUBY_METHOD_FUNC(core_broadcast_shapes), -1);
   rb_define_singleton_method(mCore, "add", RUBY_METHOD_FUNC(core_add), 2);
   rb_define_singleton_method(mCore, "subtract", RUBY_METHOD_FUNC(core_subtract), 2);
@@ -9064,8 +9053,6 @@ extern "C" void Init_native(void) {
   rb_define_singleton_method(mCore, "load", RUBY_METHOD_FUNC(core_load), -1);
   rb_define_singleton_method(mCore, "save_safetensors", RUBY_METHOD_FUNC(core_save_safetensors), -1);
   rb_define_singleton_method(mCore, "save_gguf", RUBY_METHOD_FUNC(core_save_gguf), -1);
-  rb_define_singleton_method(mCore, "savez", RUBY_METHOD_FUNC(core_savez), -1);
-  rb_define_singleton_method(mCore, "savez_compressed", RUBY_METHOD_FUNC(core_savez_compressed), -1);
   rb_define_singleton_method(mCore, "inner", RUBY_METHOD_FUNC(core_inner), 2);
   rb_define_singleton_method(mCore, "outer", RUBY_METHOD_FUNC(core_outer), 2);
   rb_define_singleton_method(mCore, "tensordot", RUBY_METHOD_FUNC(core_tensordot), -1);
