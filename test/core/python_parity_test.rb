@@ -372,12 +372,16 @@ class PythonParityTest < Minitest::Test
 
   def run_reference(*args, stdin_data: "")
     stdout, stderr, status = Open3.capture3(ENV.fetch("PYTHON", "python3"), REFERENCE, *args, stdin_data: stdin_data)
-    skip "Python MLX is unavailable (#{stderr.strip})" if status.exitstatus == 77
+    if status.exitstatus == 77 && ENV["MLX_TEST_REQUIRE_PYTHON"] != "1"
+      skip "Python MLX is unavailable (#{stderr.strip})"
+    end
     assert status.success?, stderr
     response = JSON.parse(stdout)
     assert_equal M.__version__, response.fetch("version")
     response.fetch("results")
   rescue Errno::ENOENT
+    raise if ENV["MLX_TEST_REQUIRE_PYTHON"] == "1"
+
     skip "Python is unavailable"
   end
 

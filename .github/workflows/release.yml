@@ -22,6 +22,9 @@ jobs:
         with:
           ruby-version: "3.3"
           bundler-cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: Verify submodule checkout
         run: |
           set -euo pipefail
@@ -34,17 +37,19 @@ jobs:
       - name: Install build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake libopenblas-dev liblapacke-dev
+          sudo apt-get install -y build-essential patch libopenblas-dev liblapacke-dev
+          python -m pip install "cmake>=3.25,<4"
 
       - name: Build native extension
         run: |
           cd ext/mlx
           ruby extconf.rb
           make -j2
-      - name: Install dependencies
-        run: bundle install
+      - name: Install Python reference and test dependencies
+        run: bundle exec rake deps:python
       - name: Run test suite
         env:
+          MLX_TEST_REQUIRE_PYTHON: "1"
           RUBYOPT: -W:deprecated -W:performance
         run: bundle exec rake test:all
       - name: Smoke test packaged gem install and load
@@ -82,11 +87,13 @@ jobs:
           name: mlx-gem
           path: pkg
       - name: Push to RubyGems
-        if: secrets.RUBYGEMS_API_KEY != ''
         env:
           RUBYGEMS_API_KEY: ${{ secrets.RUBYGEMS_API_KEY }}
         run: |
           set -euo pipefail
+          if [[ -z "$RUBYGEMS_API_KEY" ]]; then
+            exit 0
+          fi
           mkdir -p ~/.gem
           cat > ~/.gem/credentials <<EOF
           ---
