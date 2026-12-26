@@ -5,6 +5,7 @@ require "open3"
 require "fileutils"
 require "rbconfig"
 require "tmpdir"
+require_relative "../examples/benchmark/benchmark_mlx_examples/catalog"
 LIB_ROOT = File.expand_path("../lib", __dir__)
 EXAMPLES_ROOT = File.expand_path("../examples/benchmark", __dir__)
 
@@ -921,40 +922,10 @@ class BenchmarkTask
     end
   end
 
-  def self.parse_examples_model_specs
+  def self.examples_model_specs
     return [] unless File.exist?(examples_runner_path)
 
-    specs = []
-    current = {}
-    File.foreach(examples_runner_path) do |line|
-      stripped = line.strip
-      if stripped == "{"
-        current = {}
-        next
-      end
-
-      id_match = line.match(/^\s*id:\s*"([^"]+)",\s*$/)
-      if id_match
-        current["id"] = id_match[1]
-        next
-      end
-
-      script_match = line.match(/^\s*ruby_script:\s*"([^"]+)",\s*$/)
-      if script_match
-        current["ruby_script"] = script_match[1]
-        next
-      end
-
-      if (stripped == "}," || stripped == "}") && current.key?("id") && current.key?("ruby_script")
-        specs << current
-        current = {}
-      end
-    end
-    specs
-  end
-
-  def self.examples_model_specs
-    @examples_model_specs ||= parse_examples_model_specs
+    @examples_model_specs ||= ExamplesBenchmarkCatalog.new(examples_runner_path).specs
   end
 
   def self.examples_model_names

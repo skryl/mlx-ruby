@@ -60,7 +60,8 @@ To build and install the MLX Ruby gem from source, first clone this repo:
 
 .. code-block:: shell
 
-   git clone --recurse-submodules https://github.com/skryl/mlx-ruby.git && cd mlx-ruby
+   git clone --branch update/mlx-0.33.0 --recurse-submodules https://github.com/skryl/mlx-ruby.git
+   cd mlx-ruby
 
 If you cloned without submodules, initialize them before building:
 

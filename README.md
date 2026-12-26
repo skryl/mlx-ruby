@@ -86,8 +86,8 @@ Python is optional for core array and NN operations.
   - macOS: Xcode command-line tools + Metal toolchain
   - Linux: standard build tools + BLAS/LAPACK headers (`build-essential cmake
     libopenblas-dev liblapacke-dev`)
-- ONNX export / benchmark helpers:
-  - Python 3 with packages from `requirements.txt`
+- ONNX validation and benchmark helpers:
+  - Python 3.11 or newer with packages from `requirements.txt`
   - `onnx` package available for parity/check utilities in tests and tooling
 - Web smoke/harness workflows:
   - Node.js + `npm` (for `playwright` and `onnxruntime-web`)
@@ -124,7 +124,7 @@ gem install mlx
 ### Install from source (recommended for development)
 
 ```bash
-git clone --recurse-submodules https://github.com/skryl/mlx-ruby.git
+git clone --branch update/mlx-0.33.0 --recurse-submodules https://github.com/skryl/mlx-ruby.git
 cd mlx-ruby
 bundle install
 bundle exec rake build
@@ -540,6 +540,19 @@ Run one benchmark lane:
 
 ```bash
 bundle exec rake "benchmark:cpu[local]"
+```
+
+The examples adapter uses the model list and Python dependencies from
+the pinned `mlx-ruby-examples` checkout. On the first run it creates a
+virtual environment under the examples checkout. To use an existing
+environment, install `submodules/mlx-ruby-examples/benchmark/requirements.txt`
+there and set `PYTHON_BIN` to its interpreter.
+
+Run the small Flux and Wan 2.1 comparisons in both Ruby styles with
+
+```bash
+RUNS=1 WARMUP=0 bundle exec rake "benchmark:cpu[flux,video/wan2.1]"
+EXAMPLES_MODE=no_dsl RUNS=1 WARMUP=0 bundle exec rake "benchmark:cpu[flux,video/wan2.1]"
 ```
 
 Run all benchmark suites:

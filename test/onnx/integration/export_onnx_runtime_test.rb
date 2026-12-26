@@ -169,6 +169,18 @@ class Phase287ExportOnnxRuntimeParityTest < Minitest::Test
     assert_equal fun.call(key).to_a, run_exported_onnx(payload, feeds).first
   end
 
+  def test_block_masked_matrix_product_with_a_partial_block
+    mx = MLX::Core
+    x = mx.ones([2, 35])
+    weights = mx.ones([35, 3])
+    mx.eval(weights)
+    trace = ->(a, mask) { mx.block_masked_mm(a, weights, block_size: 32, mask_lhs: mask) }
+    graph = MLX::ONNX.export_graph_ir(trace, x, mx.array([[true, false]]))
+    names = graph.fetch("inputs").map { |item| item.fetch("name") }
+    feeds = names.zip([x.to_a, [[false, true]]]).to_h
+    assert_nested_close [[3.0] * 3] * 2, run_exported_onnx(graph, feeds).first
+  end
+
   def test_grouped_matrix_product_with_an_empty_group
     mx = MLX::Core
     x = mx.arange(12).reshape(4, 3).astype(mx.float32)

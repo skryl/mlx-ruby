@@ -8,6 +8,7 @@ require "rbconfig"
 require "stringio"
 require "tempfile"
 require_relative "report_paths"
+require_relative "../../../examples/benchmark/benchmark_mlx_examples/catalog"
 
 REPO_ROOT = ParityReportPaths.repo_root.freeze
 LIB_ROOT = REPO_ROOT.join("lib").freeze
@@ -127,42 +128,8 @@ def select_local_model_names!(filter)
   filter
 end
 
-def load_submodule_specs
-  specs = []
-  current = {}
-
-  File.foreach(SUBMODULE_RUNNER) do |line|
-    stripped = line.strip
-    if stripped == "{"
-      current = {}
-      next
-    end
-
-    id_match = line.match(/^\s*id:\s*"([^"]+)",\s*$/)
-    if id_match
-      current["id"] = id_match[1]
-      next
-    end
-
-    script_match = line.match(/^\s*ruby_script:\s*"([^"]+)",\s*$/)
-    if script_match
-      current["ruby_script"] = script_match[1]
-      next
-    end
-
-    if (stripped == "}," || stripped == "}") && current.key?("id") && current.key?("ruby_script")
-      specs << current
-      current = {}
-    end
-  end
-
-  raise "failed to parse model specs from #{SUBMODULE_RUNNER}" if specs.empty?
-
-  specs
-end
-
 def select_submodule_specs!(filter)
-  specs = load_submodule_specs
+  specs = ExamplesBenchmarkCatalog.new(SUBMODULE_RUNNER).specs
   return specs if filter.nil?
 
   known = specs.map { |spec| spec.fetch("id") }
