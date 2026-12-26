@@ -4,11 +4,17 @@ module MLX
   module Utils
     module_function
 
+    def tree_container(value)
+      defined?(MLX::NN::Module) && value.is_a?(MLX::NN::Module) ? value.state : value
+    end
+    private_class_method :tree_container
+
     def tree_map(fn, tree, *rest, is_leaf: nil)
       if !is_leaf.nil? && is_leaf.call(tree)
         return fn.call(tree, *rest)
       end
 
+      tree = tree_container(tree)
       if tree.is_a?(Array)
         return tree.each_with_index.map do |child, i|
           tree_map(fn, child, *(rest.map { |r| r[i] }), is_leaf: is_leaf)
@@ -29,6 +35,7 @@ module MLX
         return fn.call(path, tree, *rest)
       end
 
+      tree = tree_container(tree)
       if tree.is_a?(Array)
         return tree.each_with_index.map do |child, i|
           next_path = path.nil? || path.empty? ? i.to_s : "#{path}.#{i}"
@@ -70,6 +77,7 @@ module MLX
           next
         end
 
+        node = tree_container(node)
         if node.is_a?(Array)
           node.each_with_index do |child, i|
             key = current.empty? ? i.to_s : "#{current}.#{i}"
@@ -90,6 +98,7 @@ module MLX
     end
 
     def tree_unflatten(tree)
+      tree = tree_container(tree)
       items = if tree.is_a?(Hash)
         tree.to_a
       elsif tree.is_a?(Array)
@@ -131,6 +140,7 @@ module MLX
       end
 
       acc = initializer
+      tree = tree_container(tree)
       if tree.is_a?(Array)
         tree.each { |item| acc = tree_reduce(fn, item, acc, is_leaf: is_leaf) }
       elsif tree.is_a?(Hash)
@@ -142,6 +152,8 @@ module MLX
     end
 
     def tree_merge(tree_a, tree_b, merge_fn: nil)
+      tree_a = tree_container(tree_a)
+      tree_b = tree_container(tree_b)
       tree_a = nil if (tree_a.is_a?(Array) || tree_a.is_a?(Hash)) && tree_a.empty?
       tree_b = nil if (tree_b.is_a?(Array) || tree_b.is_a?(Hash)) && tree_b.empty?
 

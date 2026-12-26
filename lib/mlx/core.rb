@@ -1031,6 +1031,7 @@ module MLX
       # A scalar axis applies to every leaf of the corresponding subtree.
       # MLX uses -1 for unmapped inputs, so normalize negative axes first.
       def vmap_axes(tree, axes, flat = [])
+        tree = tree.state if tree.is_a?(MLX::NN::Module)
         subtree = axes.is_a?(::Array) || axes.is_a?(::Hash)
         case tree
         when ::Array
@@ -1098,6 +1099,7 @@ module MLX
       end
 
       def flatten_tree_spec(value, arrays, strict_arrays)
+        value = value.state if value.is_a?(MLX::NN::Module)
         if value.is_a?(MLX::Core::Array)
           arrays << value
           return ARRAY_LEAF

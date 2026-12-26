@@ -1038,6 +1038,17 @@ static void collect_arrays_from_tree(VALUE value, std::vector<mx::array>& arrays
     arrays.push_back(array_unwrap(value));
     return;
   }
+  // Python Module subclasses dict. Its Ruby counterpart exposes a live
+  // state hash which can itself contain nested modules.
+  if (RB_TYPE_P(value, T_OBJECT) &&
+      rb_const_defined_at(mMLX, cached_intern_id("NN"))) {
+    VALUE nn = rb_const_get_at(mMLX, cached_intern_id("NN"));
+    ID module_id = cached_intern_id("Module");
+    if (rb_const_defined_at(nn, module_id) &&
+        rb_obj_is_kind_of(value, rb_const_get_at(nn, module_id))) {
+      value = rb_funcall(value, cached_intern_id("state"), 0);
+    }
+  }
   if (RB_TYPE_P(value, T_ARRAY)) {
     const long len = RARRAY_LEN(value);
     for (long i = 0; i < len; ++i) {
