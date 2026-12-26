@@ -63,6 +63,44 @@ class ContextTest < Minitest::Test
     assert_equal current, M.stream(stream) { M.default_stream(M.cpu) }
   end
 
+  def test_concurrent_transforms_share_a_compiled_sampler_without_sharing_keys
+    M.stream(M.cpu) do
+      x = M.array([1.0, 2.0, 3.0])
+      batch = M.broadcast_to(x, [2, 3])
+      M.eval(x, batch)
+      transforms = [
+        [M.grad(->(a) { (a * a).sum }), x, [2.0, 4.0, 6.0]],
+        [M.compile(->(a) { a * a + 1 }), x, [2.0, 5.0, 10.0]],
+        [M.vmap(->(a) { a * a }), batch, [[1.0, 4.0, 9.0]] * 2]
+      ]
+
+      rng = M::Random
+      parent_key = rng.state.first
+      sample = M.compile(-> { rng.uniform(shape: [4]) }, inputs: rng.state, outputs: rng.state)
+      workers = transforms.each_with_index.map do |(fn, input, _), i|
+        Thread.new do
+          M.stream(M.cpu) do
+            rng.seed(100 + i)
+            Array.new(12) { [fn.call(input).to_a, sample.call.to_a] }
+          end
+        ensure
+          M.clear_streams
+        end
+      end
+
+      workers.map(&:value).each_with_index do |results, i|
+        key = rng.key(100 + i)
+        results.each do |output, draw|
+          keys = rng.split(key)
+          key = keys[0]
+          assert_equal transforms[i].last, output
+          assert_equal rng.uniform(shape: [4], key: keys[1]).to_a, draw
+        end
+      end
+      assert_same parent_key, rng.state.first
+    end
+  end
+
   def test_manual_and_block_configuration_scopes_are_thread_local
     name = "MLX_RUBY_SCOPE_TEST"
     M::Config.update(name, 2)
