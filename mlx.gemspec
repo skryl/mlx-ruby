@@ -35,7 +35,7 @@ Gem::Specification.new do |spec|
       "submodules/mlx/cmake/**/*",
       "submodules/mlx/mlx/**/*",
       "submodules/mlx-onnx/CMakeLists.txt",
-      "submodules/mlx-onnx/cmake/MLXExport.cmake",
+      "submodules/mlx-onnx/cmake/MLXRuntime.cmake",
       "submodules/mlx-onnx/LICENSE",
       "submodules/mlx-onnx/include/**/*",
       "submodules/mlx-onnx/src/**/*"
@@ -53,6 +53,7 @@ Gem::Specification.new do |spec|
   spec.extensions = ["ext/mlx/extconf.rb"]
   spec.add_development_dependency "rake", "~> 13.0"
   spec.add_development_dependency "rbs", "~> 3.0"
+  spec.add_development_dependency "tsort", "~> 0.2" # RBS uses this bundled gem on Ruby 4.1
   spec.add_development_dependency "base64", "~> 0.2"
   spec.add_development_dependency "ostruct", "~> 0.5"
   spec.add_development_dependency "minitest", ">= 5.20", "< 7"

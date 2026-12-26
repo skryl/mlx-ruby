@@ -27,6 +27,12 @@ and its Python bindings. Ruby 3.3 or newer and a C++20 compiler are required.
   state. CPU compilation tolerates Ruby thread wakeups.
 - Added buffer and DLPack interoperability, native extension helpers, the
   `mlx`, `mlx.launch` and `mlx.distributed_config` commands, and GGUF support.
+- Support Ruby 4.1's reference-counted `IO::Buffer` locks and storage views.
+  Ruby 3.3 remains the minimum version for the gem.
+- Fixed integer division traps and device-dependent results. For integer
+  division by zero, `floor_divide` returns zero and `remainder` returns the
+  dividend. Dividing the minimum signed value by `-1` wraps to that value.
+  `divmod` follows the same rules.
 - Updated the ONNX exporter to the matching MLX revision. Browser harnesses
   now accept one-pass input streams. Binary conversion can yield the input
   specifications used by the exported model.

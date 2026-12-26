@@ -16,6 +16,7 @@ GEM
     rake (13.3.1)
     rbs (3.10.0)
       logger
+    tsort (0.2.0)
 
 PLATFORMS
   arm64-darwin-24
@@ -29,6 +30,7 @@ DEPENDENCIES
   ostruct (~> 0.5)
   rake (~> 13.0)
   rbs (~> 3.0)
+  tsort (~> 0.2)
 
 BUNDLED WITH
   4.1.4

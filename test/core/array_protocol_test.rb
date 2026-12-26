@@ -11,6 +11,23 @@ class ArrayProtocolTest < Minitest::Test
     @x = M::Array.new([1, 2, 3], dtype: M.int32)
   end
 
+  def test_integer_division_at_zero_and_signed_limits
+    [8, 16, 32, 64].each do |bits|
+      [true, false].each do |signed|
+        type = M.public_send("#{signed ? 'int' : 'uint'}#{bits}")
+        min = signed ? -(1 << (bits - 1)) : 0
+        max = signed ? -min - 1 : (1 << bits) - 1
+        x = M.array([max, 7, 9, min, min] * 5, type)
+        y = M.array([3, 2, 0, signed ? -1 : 1, 0] * 5, type)
+        quotient = [max / 3, 3, 0, min, 0] * 5
+        remainder = [max % 3, 1, 9, 0, min] * 5
+        assert_equal quotient, M.floor_divide(x, y).to_a
+        assert_equal remainder, M.remainder(x, y).to_a
+        assert_equal [quotient, remainder], M.divmod(x, y).map(&:to_a)
+      end
+    end
+  end
+
   def test_scalar_promotion_and_operators
     assert_equal [0.5, 1.0, 1.5], (0.5 * @x).to_a
     assert_equal M.float16, (1.5 + M.ones(2, M.float16)).dtype
@@ -182,7 +199,7 @@ class ArrayProtocolTest < Minitest::Test
   def test_buffer_retains_the_original_view_and_releases_slices
     x = M.arange(6).reshape(2, 3).T
     buffer = x.__buffer__
-    assert_instance_of IO::Buffer, buffer
+    assert_kind_of IO::Buffer, buffer
     assert buffer.external?
     assert buffer.locked?
     assert buffer.readonly?
@@ -200,6 +217,22 @@ class ArrayProtocolTest < Minitest::Test
     refute slice.valid?
     assert_raises(IO::Buffer::InvalidatedError) { slice.get_string }
     assert_equal 0, M.zeros([2, 0]).to_buffer(&:size)
+  end
+
+  def test_release_keeps_borrowed_memory_valid_during_nested_locks
+    buffer = @x.__buffer__
+    if defined?(IO::Buffer::Storage)
+      assert_instance_of IO::Buffer::Storage, buffer
+      buffer.slice(0, 4).locked do
+        assert_raises(IO::Buffer::LockedError) { @x.__release_buffer__(buffer) }
+        assert_equal [1, 2, 3], buffer.get_string.unpack("l*")
+      end
+      assert buffer.locked?
+    end
+    buffer.freeze
+    @x.__release_buffer__(buffer)
+    assert buffer.null?
+    assert_raises(ArgumentError) { @x.__release_buffer__(buffer) }
   end
 
   def test_scoped_writable_buffer_uses_copy_on_write

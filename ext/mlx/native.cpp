@@ -8980,7 +8980,7 @@ static mx::array byte_array_from_ruby(
     // An exported buffer holds a snapshot even if its Ruby array has since
     // been reassigned. Keep the MLX allocation independently of the buffer.
     VALUE owner = rb_ivar_get(value, buffer_owner_id());
-    if (!NIL_P(owner)) {
+    if (!NIL_P(owner) && rb_ary_entry(owner, 2) == value) {
       auto source = array_unwrap(rb_ary_entry(owner, 1));
       if (source.nbytes() == size && (!size || data == source.data<char>())) {
         mx::array result({count}, type, nullptr, {});
@@ -8995,8 +8995,13 @@ static mx::array byte_array_from_ruby(
       void* ptr;
       size_t length;
       auto flags = rb_io_buffer_get_bytes(value, &ptr, &length);
-      if ((flags & (RB_IO_BUFFER_INTERNAL | RB_IO_BUFFER_MAPPED)) &&
-          !(flags & RB_IO_BUFFER_LOCKED)) {
+      // Ruby 4.1 replaced the lock bit with a reference count on Storage.
+#if RUBY_IO_BUFFER_VERSION >= 4
+      bool lockable = rb_obj_is_kind_of(value, rb_cIOBufferStorage);
+#else
+      bool lockable = !(flags & RB_IO_BUFFER_LOCKED);
+#endif
+      if (lockable && (flags & (RB_IO_BUFFER_INTERNAL | RB_IO_BUFFER_MAPPED))) {
         if (auto shared = BufferLease::share(value, ptr, count))
           return *shared;
       }
@@ -9028,14 +9033,20 @@ static VALUE array_buffer(VALUE self, VALUE writable) {
     }
     data = mx::contiguous(data, false, mx::Device::cpu);
     data.eval();
-    const int flags = RB_IO_BUFFER_EXTERNAL | RB_IO_BUFFER_LOCKED |
+    int flags = RB_IO_BUFFER_EXTERNAL |
         (RTEST(writable) ? 0 : RB_IO_BUFFER_READONLY);
+#if RUBY_IO_BUFFER_VERSION >= 4
+    auto new_locked = rb_io_buffer_new_locked;
+#else
+    auto new_locked = rb_io_buffer_new;
+    flags |= RB_IO_BUFFER_LOCKED;
+#endif
     static char empty;
-    VALUE buffer = rb_io_buffer_new(
+    VALUE buffer = new_locked(
         data.nbytes() ? data.data<char>() : &empty,
         data.nbytes(),
         static_cast<rb_io_buffer_flags>(flags));
-    VALUE owner = rb_ary_new_from_args(2, self, array_wrap(data));
+    VALUE owner = rb_ary_new_from_args(3, self, array_wrap(data), buffer);
     rb_ivar_set(buffer, buffer_owner_id(), owner);
     if (RTEST(writable)) {
       ArrayWrapper* wrapper = nullptr;
@@ -9048,11 +9059,24 @@ static VALUE array_buffer(VALUE self, VALUE writable) {
 
 static VALUE array_release_buffer(VALUE self, VALUE buffer) {
   VALUE owner = rb_ivar_get(buffer, buffer_owner_id());
-  if (NIL_P(owner) || rb_ary_entry(owner, 0) != self)
+  if (NIL_P(owner) || rb_ary_entry(owner, 0) != self ||
+      rb_ary_entry(owner, 2) != buffer)
     rb_raise(rb_eArgError, "Expected a buffer exported from this array");
+#if RUBY_IO_BUFFER_VERSION >= 4
+  // free_locked aborts the VM if a slice or an IO operation has a second
+  // lock. Drop just our lock and restore it if the storage is still busy.
+  rb_io_buffer_unlock(buffer);
+  int state = 0;
+  rb_protect(rb_io_buffer_free, buffer, &state);
+  if (state) {
+    rb_io_buffer_lock(buffer);
+    rb_jump_tag(state);
+  }
+#else
   rb_io_buffer_free_locked(buffer);
-  if (!RB_OBJ_FROZEN(buffer))
-    rb_ivar_set(buffer, buffer_owner_id(), Qnil);
+#endif
+  // The buffer itself may be frozen. Clear the private lease in place.
+  rb_ary_clear(owner);
   return Qnil;
 }
 

@@ -175,13 +175,13 @@ repo_root = File.expand_path("../..", __dir__)
 submodules_root = File.join(repo_root, "submodules")
 mlx_root = File.join(submodules_root, "mlx")
 mlx_onnx_root = File.join(submodules_root, "mlx-onnx")
-mlx_public_include_dir = mlx_root
-mlx_internal_include_dir = File.join(mlx_root, "mlx")
 mlx_onnx_public_include_dir = File.join(mlx_onnx_root, "include")
 mlx_onnx_internal_include_dir = File.join(mlx_onnx_root, "src")
 ext_root = File.expand_path(__dir__)
 ext_onnx_root = File.join(repo_root, "ext", "mlx-onnx")
 build_root = File.join(ext_root, "build")
+mlx_public_include_dir = File.join(build_root, "mlx-source")
+mlx_internal_include_dir = File.join(mlx_public_include_dir, "mlx")
 mlx_build_dir = File.join(build_root, "mlx")
 mlx_onnx_build_dir = File.join(build_root, "mlx-onnx")
 mlx_install_dir = File.join(build_root, "install")
@@ -197,15 +197,22 @@ require "mkmf"
 
 FileUtils.mkdir_p(mlx_build_dir)
 
+# Build from the same corrected MLX sources as the mlx-onnx Python wheel.
+prepare_runtime = [
+  "cmake",
+  "-DMLX_SOURCE=#{mlx_root}",
+  "-DMLX_OUTPUT=#{mlx_public_include_dir}",
+  "-P", File.join(mlx_onnx_root, "cmake", "MLXRuntime.cmake")
+]
+
 cmake_configure = [
   "cmake",
   "-S",
-  mlx_root,
+  mlx_public_include_dir,
   "-B",
   mlx_build_dir,
   "-DCMAKE_BUILD_TYPE=Release",
   "-DCMAKE_INSTALL_PREFIX=#{mlx_install_dir}",
-  "-DCMAKE_PROJECT_mlx_INCLUDE=#{File.join(mlx_onnx_root, 'cmake', 'MLXExport.cmake')}",
   "-DMLX_BUILD_TESTS=OFF",
   "-DMLX_BUILD_EXAMPLES=OFF",
   "-DMLX_BUILD_BENCHMARKS=OFF",
@@ -229,11 +236,13 @@ cmake_build = [
   "-j#{jobs}"
 ]
 
+run_or_abort(*prepare_runtime, chdir: ext_root)
 configured = run_with_status(*cmake_configure, chdir: ext_root)
 unless configured
   warn "initial CMake configure failed; cleaning build tree and retrying once"
   FileUtils.rm_rf(build_root)
   FileUtils.mkdir_p(mlx_build_dir)
+  run_or_abort(*prepare_runtime, chdir: ext_root)
   run_or_abort(*cmake_configure, chdir: ext_root)
 end
 run_or_abort(*cmake_build, chdir: ext_root)

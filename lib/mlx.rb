@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "rbconfig"
 require_relative "mlx/version"
 
 module MLX
@@ -12,13 +13,13 @@ module MLX
   @native_available = false
 
   begin
-    require_relative "../ext/mlx/native"
+    # Local builds live under ext/. Installed gems use RubyGems' extension
+    # load path, even when it no longer copies the binary into lib/.
+    local_native = File.expand_path("../ext/mlx/native.#{RbConfig::CONFIG.fetch('DLEXT')}", __dir__)
+    require(File.file?(local_native) ? local_native : "mlx/native")
   rescue LoadError
-    begin
-      require "mlx/native"
-    rescue LoadError
-      nil
-    end
+    # Documentation generation can load the Ruby API before compilation.
+    nil
   end
 
   @native_available = defined?(MLX::Native) &&
