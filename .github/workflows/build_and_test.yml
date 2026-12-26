@@ -30,7 +30,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-24.04"]' || '["ubuntu-24.04","macos-15"]') }}
-        ruby: ["3.4", "4.0"]
+        ruby: ["3.4", "4.0", "4.1"]
     runs-on: ${{ matrix.os }}
     env:
       CMAKE_BUILD_PARALLEL_LEVEL: 2
