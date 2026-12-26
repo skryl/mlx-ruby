@@ -317,6 +317,7 @@ abort("missing MLX lib dir: #{lib_dir}") unless Dir.exist?(lib_dir)
 dir_config("mlx", include_dirs.first, lib_dir)
 
 $CXXFLAGS = "#{$CXXFLAGS} -std=c++20"
+include_dirs << File.join(ext_root, "include")
 include_dirs.each do |path|
   $CPPFLAGS = "#{$CPPFLAGS} -I#{path}"
 end

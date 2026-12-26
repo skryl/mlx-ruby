@@ -54,6 +54,50 @@ class ExtensionTest < Minitest::Test
     end
   end
 
+  def test_external_dlpack_consumer_and_producer
+    TestSupport.build_native_extension!
+    Dir.mktmpdir("mlx-dlpack") do |dir|
+      FileUtils.cp(File.join(__dir__, "fixtures/dlpack_probe.cpp"), dir)
+      File.write(File.join(dir, "CMakeLists.txt"), <<~'CMAKE')
+        cmake_minimum_required(VERSION 3.25)
+        project(dlpack_probe LANGUAGES CXX)
+        add_library(dlpack_probe MODULE dlpack_probe.cpp)
+        set_target_properties(dlpack_probe PROPERTIES PREFIX "" SUFFIX "${Ruby_EXTENSION_SUFFIX}" CXX_STANDARD 17)
+        target_include_directories(dlpack_probe PRIVATE ${Ruby_INCLUDE_DIRS} ${MLX_RUBY_INCLUDE_DIR})
+        if(APPLE)
+          target_link_options(dlpack_probe PRIVATE -undefined dynamic_lookup)
+        endif()
+      CMAKE
+      extension = E::CMakeExtension.new("dlpack_probe", dir)
+      capture_subprocess_io { assert E::CMakeBuild.new([extension], output_dir: dir).run }
+      require File.join(dir, "dlpack_probe")
+
+      m = MLX::Core
+      source = m.arange(12).reshape([3, 4])
+      view = source[1.., 1..].transpose
+      shared = view.__dlpack__(dl_device: [1, 0])
+      assert_equal [true, 1], DLPackProbe.shared_storage(shared, view.__dlpack__(dl_device: [1, 0]))
+      assert_equal [false, 2], DLPackProbe.shared_storage(shared, view.__dlpack__(dl_device: [1, 0], copy: true))
+      assert_equal [false, 1], DLPackProbe.shared_storage(shared, m.asarray(view, copy: true).__dlpack__(dl_device: [1, 0]))
+      assert_equal [[5, 9], [6, 10], [7, 11]], DLPackProbe.round_trip(shared).to_a
+      [m.array(2), m.zeros([0, 2]), m.array([true, false]), m.array([1.5], m.bfloat16),
+       m.array([Complex(1, 2)]), m.broadcast_to(m.array(3), [2, 3])].each do |x|
+        result = DLPackProbe.round_trip(x.__dlpack__(dl_device: [1, 0]))
+        assert_equal x.dtype, result.dtype
+        assert_equal x.shape, result.shape
+        assert_equal x.to_a, result.to_a
+      end
+      start = DLPackProbe.release_count
+      foreign = DLPackProbe.from_foreign(1, nil)
+      assert_equal m.float32, foreign.dtype
+      assert_equal [[1, 4], [2, 5], [3, 6]], foreign.to_a
+      assert_equal start + 1, DLPackProbe.release_count
+      assert_raises(RuntimeError) { DLPackProbe.from_foreign(-1, nil) }
+      assert_raises(RuntimeError) { DLPackProbe.from_foreign(1, false) }
+      assert_equal start + 3, DLPackProbe.release_count
+    end
+  end
+
   def test_metal_arguments_and_multiple_libraries
     metal = E::MetalLibrary.new("ops", ["source file.metal"], deployment_target: "14.2", extra_compile_args: ["-O3"])
     util = E::MetalLibrary.new("utils", ["other.metal"])

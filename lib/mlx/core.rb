@@ -129,20 +129,29 @@ module MLX
     end
 
     class DLPackCapsule
-      attr_reader :array, :dtype, :shape, :device, :stream
-      alias __mlx_array__ array
+      attr_reader :dtype, :shape, :device, :stream, :copied
 
-      def initialize(array, device:, stream: nil)
+      def initialize(array, device:, stream: nil, copied: false)
         unless array.is_a?(MLX::Core::Array)
           raise TypeError, "DLPackCapsule requires an MLX::Core::Array"
         end
 
-        @array = array
+        Core.eval(array)
+        @source = array
+        @snapshot = array.dup
+        @copied = copied
         @dtype = array.dtype
         @shape = array.shape.dup.freeze
         @device = device.dup.freeze
         @stream = stream
       end
+
+      # Assignment replaces an MLX array's descriptor. Keep a reference to
+      # the original buffer even if the source has since been reassigned.
+      def array
+        @source.__send__(:same_descriptor?, @snapshot) ? @source : @snapshot.dup
+      end
+      alias __mlx_array__ array
 
       def to_h
         {
@@ -1586,7 +1595,7 @@ module MLX
           raise ArgumentError, "cannot export to the requested DLPack device"
         end
 
-        DLPackCapsule.new(copy ? Core.copy(self) : self, device: device, stream: stream)
+        DLPackCapsule.new(copy ? Core.copy(self) : self, device: device, stream: stream, copied: !!copy)
       end
 
       def __dlpack_device

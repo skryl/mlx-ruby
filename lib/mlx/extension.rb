@@ -80,6 +80,7 @@ module MLX
         execute(cmake, "-S", source, "-B", build, "--no-warn-unused-cli",
                 "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY=#{output}", "-DCMAKE_LIBRARY_OUTPUT_DIRECTORY_#{@config.upcase}=#{output}",
                 "-DCMAKE_BUILD_TYPE=#{@config}", "-DBUILD_SHARED_LIBS=ON",
+                "-DMLX_RUBY_INCLUDE_DIR=#{File.expand_path("../../ext/mlx/include", __dir__)}",
                 "-DMLX_DIR=#{ENV.fetch('MLX_DIR', File.join(MLX_PREFIX, 'share/cmake/MLX'))}",
                 "-DCMAKE_BUILD_RPATH=#{File.join(MLX_PREFIX, 'lib')}",
                 "-DRuby_EXECUTABLE=#{RbConfig.ruby}", "-DRuby_INCLUDE_DIRS=#{headers.join(';')}",
@@ -256,7 +257,7 @@ module MLX
           add_library(mlx_extension MODULE #{paths(ext.sources)})
           set_target_properties(mlx_extension PROPERTIES PREFIX "" OUTPUT_NAME #{quote(name)}
             SUFFIX "${Ruby_EXTENSION_SUFFIX}" CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)
-          target_include_directories(mlx_extension PRIVATE ${Ruby_INCLUDE_DIRS} #{paths(ext.include_dirs)})
+          target_include_directories(mlx_extension PRIVATE ${Ruby_INCLUDE_DIRS} ${MLX_RUBY_INCLUDE_DIR} #{paths(ext.include_dirs)})
           target_compile_definitions(mlx_extension PRIVATE #{quote(*definitions)})
           target_compile_options(mlx_extension PRIVATE #{quote(*cxx)})
           target_link_directories(mlx_extension PRIVATE #{paths(ext.library_dirs)})

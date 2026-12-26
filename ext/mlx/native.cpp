@@ -22,6 +22,7 @@
 #include <nlohmann/json.hpp>
 
 #include "../mlx-onnx/native.hpp"
+#include "dlpack.hpp"
 #include "mlx/array.h"
 #include "mlx/backend/cuda/cuda.h"
 #include "mlx/backend/metal/metal.h"
@@ -8784,9 +8785,59 @@ static VALUE array_format(VALUE self) {
   });
 }
 
-static VALUE core_copy(VALUE, VALUE input) {
+template <class T>
+static T* export_dlpack(VALUE capsule) {
+  auto klass = rb_const_get(mCore, rb_intern("DLPackCapsule"));
+  if (!rb_obj_is_kind_of(capsule, klass))
+    rb_raise(rb_eTypeError, "Expected MLX::Core::DLPackCapsule");
+  auto device = rb_funcall(capsule, rb_intern("device"), 0);
+  Check_Type(device, T_ARRAY);
+  int type = NUM2INT(rb_ary_entry(device, 0));
+  int index = NUM2INT(rb_ary_entry(device, 1));
+  if (type != kDLCPU && !(type == kDLMetal && mx::metal::is_available()))
+    rb_raise(rb_eArgError, "Unsupported DLPack device");
+  bool copied = RTEST(rb_funcall(capsule, rb_intern("copied"), 0));
+  auto value = rb_funcall(capsule, rb_intern("array"), 0);
+  try {
+    auto* result = new mlx_ruby::dlpack::Export<T>(
+        array_unwrap(value), {static_cast<DLDeviceType>(type), index}, copied);
+    return &result->tensor;
+  } catch (const std::exception& error) {
+    raise_std_exception(error);
+    return nullptr;
+  }
+}
+
+extern "C" DLManagedTensor* mlx_rb_dlpack_export(VALUE capsule) {
+  return export_dlpack<DLManagedTensor>(capsule);
+}
+
+extern "C" DLManagedTensorVersioned* mlx_rb_dlpack_export_versioned(
+    VALUE capsule) {
+  return export_dlpack<DLManagedTensorVersioned>(capsule);
+}
+
+extern "C" VALUE mlx_rb_dlpack_import(DLManagedTensor* tensor, VALUE copy) {
   return with_mlx_errors(
-      [&]() -> VALUE { return array_wrap(mx::copy(array_unwrap(input))); });
+      [&] { return array_wrap(mlx_ruby::dlpack::consume(tensor, copy)); });
+}
+
+extern "C" VALUE mlx_rb_dlpack_import_versioned(
+    DLManagedTensorVersioned* tensor,
+    VALUE copy) {
+  return with_mlx_errors(
+      [&] { return array_wrap(mlx_ruby::dlpack::consume(tensor, copy)); });
+}
+
+static VALUE array_same_descriptor(VALUE self, VALUE other) {
+  return array_unwrap(self).id() == array_unwrap(other).id() ? Qtrue : Qfalse;
+}
+
+static VALUE core_copy(VALUE, VALUE input) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto a = array_unwrap(input);
+    return array_wrap(mx::astype(a, a.dtype(), true));
+  });
 }
 
 static VALUE array_gather(VALUE self, VALUE indices, VALUE axes) {
@@ -9013,6 +9064,8 @@ extern "C" void Init_native(void) {
       cArray, "scatter_indices", RUBY_METHOD_FUNC(array_scatter), 4);
   rb_define_private_method(
       cArray, "masked_scatter", RUBY_METHOD_FUNC(array_masked_scatter), 2);
+  rb_define_private_method(
+      cArray, "same_descriptor?", RUBY_METHOD_FUNC(array_same_descriptor), 1);
   rb_define_private_method(
       cArray, "replace_array", RUBY_METHOD_FUNC(array_replace), 1);
   rb_define_method(cArray, "inspect", RUBY_METHOD_FUNC(array_to_s), 0);

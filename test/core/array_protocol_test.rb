@@ -67,6 +67,16 @@ class ArrayProtocolTest < Minitest::Test
     assert_raises(ArgumentError) { @x.__dlpack__(dl_device: [2, 0]) }
   end
 
+  def test_dlpack_retains_the_exported_descriptor_after_assignment
+    capsule = @x.__dlpack__
+    assert_same @x, M.from_dlpack(capsule)
+    @x[1] = 99
+    assert_equal [1, 99, 3], @x.to_a
+    assert_equal [1, 2, 3], M.from_dlpack(capsule).to_a
+    M.from_dlpack(capsule)[0] = 20
+    assert_equal [1, 2, 3], M.from_dlpack(capsule).to_a
+  end
+
   def test_dynamic_slicing
     start = M.array([1])
     assert_equal [2, 3], M.slice(@x, start_indices: start, axes: [0], slice_size: [2]).to_a
