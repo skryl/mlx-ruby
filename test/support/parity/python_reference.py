@@ -24,6 +24,8 @@ def inventory():
         "distributed": mx.distributed, "fast": mx.fast, "fft": mx.fft,
         "linalg": mx.linalg, "random": mx.random, "nn": nn, "init": nn.init,
         "losses": nn.losses, "optimizers": optim, "utils": utils, "extension": extension,
+        "nn_utils": nn.utils, "nn_distributed": nn.layers.distributed,
+        "upsample": nn.layers.upsample,
     }
     api = {}
     for key, module in namespaces.items():
@@ -33,6 +35,8 @@ def inventory():
         for name, value in vars(module).items():
             if name.startswith("_") or inspect.ismodule(value):
                 continue
+            if key in ("nn_utils", "nn_distributed", "upsample") and hasattr(nn, name):
+                continue  # Already covered by the top-level nn exports.
             if not module.__name__.startswith("mlx.core"):
                 owner = getattr(value, "__module__", "")
                 if owner != module.__name__ and not owner.startswith(module.__name__ + "."):

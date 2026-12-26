@@ -14,7 +14,8 @@ class PythonParityTest < Minitest::Test
   def test_public_api_in_each_namespace
     namespaces = MODULES.merge(config: M::Config, cuda: M::Cuda, metal: M::Metal,
                                distributed: M::Distributed, init: MLX::NN::Init, optimizers: MLX::Optimizers,
-                               utils: MLX::Utils, extension: MLX::Extension)
+                               utils: MLX::Utils, extension: MLX::Extension, nn_utils: MLX::NN::Utils,
+                               nn_distributed: MLX::NN, upsample: MLX::NN)
     class_names = {"array" => :Array, "custom_function" => :CustomFunction, "finfo" => :Finfo, "iinfo" => :Iinfo}
     api = run_reference("--inventory")
     assert_equal namespaces.keys.map(&:to_s).sort, api.keys.sort
