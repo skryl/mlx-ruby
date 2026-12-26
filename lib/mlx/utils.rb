@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "arguments"
+require_relative "tree"
 
 module MLX
   module Utils
@@ -12,7 +13,7 @@ module MLX
     private_class_method :tree_container
 
     def tree_child(tree, key)
-      tree = tree_container(tree)
+      tree = Tree.sequence(tree_container(tree))
       tree.is_a?(Hash) || tree.is_a?(Array) ? tree.fetch(key) : tree[key]
     end
     private_class_method :tree_child
@@ -23,10 +24,12 @@ module MLX
       end
 
       tree = tree_container(tree)
-      if tree.is_a?(Array)
-        return tree.each_with_index.map do |child, i|
+      sequence = Tree.sequence(tree)
+      if sequence.is_a?(Array)
+        children = sequence.each_with_index.map do |child, i|
           tree_map(fn, child, *(rest.map { |r| tree_child(r, i) }), is_leaf: is_leaf)
         end
+        return Tree.rebuild(tree.class, children)
       end
 
       if tree.is_a?(Hash)
@@ -44,11 +47,13 @@ module MLX
       end
 
       tree = tree_container(tree)
-      if tree.is_a?(Array)
-        return tree.each_with_index.map do |child, i|
+      sequence = Tree.sequence(tree)
+      if sequence.is_a?(Array)
+        children = sequence.each_with_index.map do |child, i|
           next_path = path.nil? || path.empty? ? i.to_s : "#{path}.#{i}"
           tree_map_with_path(fn, child, *(rest.map { |r| tree_child(r, i) }), is_leaf: is_leaf, path: next_path)
         end
+        return Tree.rebuild(tree.class, children)
       end
 
       if tree.is_a?(Hash)
@@ -85,7 +90,7 @@ module MLX
           next
         end
 
-        node = tree_container(node)
+        node = Tree.sequence(tree_container(node))
         if node.is_a?(Array)
           node.each_with_index do |child, i|
             key = "#{current}.#{i}"
@@ -148,7 +153,7 @@ module MLX
       end
 
       acc = initializer
-      tree = tree_container(tree)
+      tree = Tree.sequence(tree_container(tree))
       if tree.is_a?(Array)
         tree.each { |item| acc = tree_reduce(fn, item, acc, is_leaf: is_leaf) }
       elsif tree.is_a?(Hash)
@@ -176,11 +181,13 @@ module MLX
       return tree_b if tree_a.nil? && !tree_b.nil?
       return tree_a if !tree_a.nil? && tree_b.nil?
 
-      if tree_a.is_a?(Array) && tree_b.is_a?(Array)
-        max = [tree_a.length, tree_b.length].max
-        return Array.new(max) do |i|
-          tree_merge(tree_a[i], tree_b[i], merge_fn: merge_fn)
+      a = Tree.sequence(tree_a)
+      b = Tree.sequence(tree_b)
+      if a.is_a?(Array) && b.is_a?(Array)
+        children = Array.new([a.length, b.length].max) do |i|
+          tree_merge(a[i], b[i], merge_fn: merge_fn)
         end
+        return Tree.rebuild(tree_a.class, children)
       end
 
       if tree_a.is_a?(Hash) && tree_b.is_a?(Hash)

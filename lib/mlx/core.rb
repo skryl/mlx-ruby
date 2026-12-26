@@ -4,6 +4,7 @@ require "json"
 require "open3"
 require "tmpdir"
 require_relative "onnx"
+require_relative "tree"
 
 module MLX
   module Core
@@ -1096,6 +1097,8 @@ module MLX
       # MLX uses -1 for unmapped inputs, so normalize negative axes first.
       def vmap_axes(tree, axes, flat = [])
         tree = tree.state if tree.is_a?(MLX::NN::Module)
+        tree = Tree.sequence(tree)
+        axes = Tree.sequence(axes)
         subtree = axes.is_a?(::Array) || axes.is_a?(::Hash)
         case tree
         when ::Array
@@ -1129,14 +1132,16 @@ module MLX
         return slots if tree.nil?
 
         tree = tree.state if tree.is_a?(MLX::NN::Module)
-        unless tree.is_a?(::Array) || tree.is_a?(::Hash)
-          raise ArgumentError, "compiled state must be an array, hash or module"
+        keys = case tree
+        when ::Hash then tree.each_key
+        when ::Array then tree.each_index
+        when ::Struct then tree.members
+        else raise ArgumentError, "compiled state must be an array, hash, mutable struct or module"
         end
-        keys = tree.is_a?(::Hash) ? tree.each_key : tree.each_index
         keys.each do |key|
           case (item = tree[key])
           when MLX::Core::Array then slots << [tree, key]
-          when ::Array, ::Hash, MLX::NN::Module then capture_slots(item, slots)
+          when ::Array, ::Hash, ::Struct, MLX::NN::Module then capture_slots(item, slots)
           end
         end
         slots
@@ -1168,8 +1173,9 @@ module MLX
           arrays << value
           return ARRAY_LEAF
         end
-        if value.is_a?(::Array)
-          return [:array, value.map { |item| flatten_tree_spec(item, arrays, strict_arrays) }]
+        sequence = Tree.sequence(value)
+        if sequence.is_a?(::Array)
+          return [:array, sequence.map { |item| flatten_tree_spec(item, arrays, strict_arrays) }, value.class]
         end
         if value.is_a?(::Hash)
           return [:hash, value.map { |k, v| [k, flatten_tree_spec(v, arrays, strict_arrays)] }]
@@ -1191,7 +1197,7 @@ module MLX
         tag, payload = spec
         case tag
         when :array
-          "L[#{payload.map { |entry| structure_cache_key(entry) }.join(",")}]"
+          "L#{spec[2].object_id}[#{payload.map { |entry| structure_cache_key(entry) }.join(",")}]"
         when :hash
           pairs = payload.map do |key, child|
             "#{key.inspect}:#{structure_cache_key(child)}"
@@ -1215,7 +1221,7 @@ module MLX
             item, cursor = inflate_tree_from_arrays(child_spec, arrays, cursor)
             out << item
           end
-          [out, cursor]
+          [Tree.rebuild(spec[2], out), cursor]
         when :hash
           out = {}
           payload.each do |key, child_spec|

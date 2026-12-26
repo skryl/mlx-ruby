@@ -1074,6 +1074,10 @@ static void collect_arrays_from_tree(VALUE value, std::vector<mx::array>& arrays
       value = rb_funcall(value, cached_intern_id("state"), 0);
     }
   }
+  // Struct and Data are Ruby's named tuple types.
+  if (RB_TYPE_P(value, T_STRUCT)) {
+    value = rb_funcall(value, cached_intern_id("deconstruct"), 0);
+  }
   if (RB_TYPE_P(value, T_ARRAY)) {
     const long len = RARRAY_LEN(value);
     for (long i = 0; i < len; ++i) {

@@ -27,7 +27,7 @@ end
     # These Ruby implementation files and distributed helpers have no Python counterpart.
     inventory = JSON.parse(File.read(TestSupport.parity_generated_report_path("package_inventory.json")))
     diff = inventory.fetch("diff")
-    assert_equal %w[arguments.rb core/indexing.rb core/namespaces.rb core/operations.rb nn/layers/fully_sharded.rb onnx.rb],
+    assert_equal %w[arguments.rb core/indexing.rb core/namespaces.rb core/operations.rb nn/layers/fully_sharded.rb onnx.rb tree.rb],
                  diff.fetch("files_extra_in_ruby")
     assert_equal %w[CommandResult config_main], diff.fetch("distributed_utils_extra_in_ruby")
     assert_equal true, payload.fetch("checks").fetch("overall_package_parity")
