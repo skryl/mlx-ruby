@@ -22,7 +22,11 @@ class DistributedToolsTest < Minitest::Test
     %w[mlx.launch mlx.distributed_config].each do |command|
       assert_includes spec.executables, command
       assert_includes spec.files, "bin/#{command}"
-      assert File.executable?(File.join(RUBY_ROOT, "bin", command))
+      script = File.join(RUBY_ROOT, "bin", command)
+      assert File.executable?(script)
+      _, error, status = Open3.capture3(RbConfig.ruby, "-W0", "-I#{RUBY_ROOT}/lib", script, "--missing")
+      assert_equal 2, status.exitstatus, command
+      assert_includes error, "--missing", command
     end
     output, _, status = launch("--print-ruby")
     assert status.success?

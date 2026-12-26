@@ -6,6 +6,6 @@ require "mlx"
 begin
   exit MLX::DistributedUtils.main
 rescue OptionParser::ParseError, ArgumentError => e
-  warn e.message
+  $stderr.puts e.message
   exit 2
 end

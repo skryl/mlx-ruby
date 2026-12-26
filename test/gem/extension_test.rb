@@ -16,7 +16,7 @@ class ExtensionTest < Minitest::Test
     spec = Gem::Specification.load(File.join(root, "mlx.gemspec"))
     assert_includes spec.executables, "mlx"
     assert_includes spec.files, "bin/mlx"
-    command = [RbConfig.ruby, "-I#{root}/lib", File.join(root, "bin/mlx")]
+    command = [RbConfig.ruby, "-W0", "-I#{root}/lib", File.join(root, "bin/mlx")]
     output, error, status = Open3.capture3(*command, "--version", "--cmake-dir")
     assert status.success?, error
     assert_equal [MLX::Core.__version__, E::CMakeBuild.cmake_dir], output.lines(chomp: true)
