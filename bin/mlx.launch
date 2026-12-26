@@ -1,0 +1,11 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "mlx"
+
+begin
+  exit MLX::DistributedUtils.main
+rescue OptionParser::ParseError, ArgumentError => e
+  warn e.message
+  exit 2
+end

@@ -137,6 +137,21 @@ gem "mlx", path: "/absolute/path/to/mlx-ruby"
 bundle exec ruby -e 'require "mlx"; puts MLX::VERSION; puts "native=#{MLX.native_available?}"'
 ```
 
+### Distributed commands
+
+The gem installs `mlx.launch` and `mlx.distributed_config`. The following
+command runs two Ruby workers on the local machine.
+
+```bash
+mlx.launch -n 2 --ruby "$(mlx.launch --print-ruby)" -- -rmlx -e 'puts MLX::Core::Distributed.init.rank'
+```
+
+Pass a Ruby script directly with `mlx.launch -n 2 train.rb`. For remote
+hosts use `--hostfile hosts.json`. The configuration utility accepts
+`--ignore-unreachable` to exclude unreachable hosts from the output.
+See the [distributed guide](docs/src/usage/launching_distributed.rst)
+for details about ring, MPI, JACCL and NCCL.
+
 ## Examples
 
 Primary end-to-end examples live in
