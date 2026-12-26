@@ -3830,7 +3830,8 @@ static VALUE core_save(VALUE, VALUE file, VALUE array) {
     };
 
     CoreSavePayload payload{&file_v, &array_v, nullptr};
-    rb_thread_call_without_gvl(core_save_without_gvl, &payload, RUBY_UBF_IO, nullptr);
+    // Saving a lazy array can invoke the CPU compiler, just like core_eval.
+    rb_thread_call_without_gvl(core_save_without_gvl, &payload, nullptr, nullptr);
     rethrow_captured_exception(payload.error);
     return Qnil;
   } catch (const std::exception& error) {
@@ -7402,7 +7403,10 @@ static VALUE core_eval(int argc, VALUE* argv, VALUE) {
     };
 
     CoreEvalPayload payload{&arrays, nullptr};
-    rb_thread_call_without_gvl(core_eval_without_gvl, &payload, RUBY_UBF_IO, nullptr);
+    // CPU evaluation can run the JIT compiler. Ruby's I/O unblock signal
+    // interrupts MLX's read of its diagnostic pipe and can cause SIGPIPE
+    // in the compiler. Release the GVL and handle interrupts on return.
+    rb_thread_call_without_gvl(core_eval_without_gvl, &payload, nullptr, nullptr);
     rethrow_captured_exception(payload.error);
     return Qnil;
   } catch (const std::exception& error) {
@@ -7434,7 +7438,8 @@ static VALUE core_async_eval(int argc, VALUE* argv, VALUE) {
     };
 
     CoreAsyncEvalPayload payload{&arrays, nullptr};
-    rb_thread_call_without_gvl(core_async_eval_without_gvl, &payload, RUBY_UBF_IO, nullptr);
+    // Scheduling can also compile CPU kernels synchronously (see core_eval).
+    rb_thread_call_without_gvl(core_async_eval_without_gvl, &payload, nullptr, nullptr);
     rethrow_captured_exception(payload.error);
     return Qnil;
   } catch (const std::exception& error) {
