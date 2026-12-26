@@ -77,6 +77,29 @@ class ArrayProtocolTest < Minitest::Test
     assert_equal [1, 2, 3], M.from_dlpack(capsule).to_a
   end
 
+  def test_constructing_from_arrays_preserves_type_promotion_and_graphs
+    types = %i[bool_ uint8 uint16 uint32 uint64 int8 int16 int32 int64 float16 bfloat16 float32 complex64]
+    types.permutation(2).each do |left, right|
+      a = M.array([1], M.public_send(left))
+      b = M.array([2], M.public_send(right))
+      combined = M.array([a, b])
+      expected = M.stack([a, b])
+      assert_equal expected.dtype, combined.dtype
+      assert_equal expected.to_a, combined.to_a
+    end
+
+    a = M.array([1.0])
+    a.define_singleton_method(:to_a) { raise "array inputs must stay in the graph" }
+    result = M.array([[a, [2]], [[3.0], M.array([4])]], M.float16)
+    assert_equal M.float16, result.dtype
+    assert_equal [[[1.0], [2.0]], [[3.0], [4.0]]], result.to_a
+    assert_equal [1, 2], M.array([M.array(1), 2]).to_a
+    assert_raises(RuntimeError) { M.array([a, 1]) }
+    assert_raises(RuntimeError) { M.array([1, a]) }
+    grad = M.grad(->(x) { M.array([x, M.array([2.0]), x * 2]).sum })
+    assert_equal [3.0], grad.call(a).to_a
+  end
+
   def test_marshal_preserves_bytes_dtype_and_shape
     M.stream(M.cpu) do
       %i[bool_ uint8 uint16 uint32 uint64 int8 int16 int32 int64 float16 bfloat16 float32 float64 complex64].each do |name|

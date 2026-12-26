@@ -664,19 +664,30 @@ static void infer_shape_and_flatten_typed(
   flat.push_back(scalar_value_from_ruby<T>(value));
 }
 
-static mx::Dtype infer_tensor_dtype(VALUE value) {
+// A missing type means the list contains an array or array provider. Those
+// inputs must stay in the graph instead of being flattened to host scalars.
+static std::optional<mx::Dtype> infer_tensor_dtype(
+    VALUE value,
+    const std::optional<mx::Dtype>& requested) {
   if (RB_TYPE_P(value, T_ARRAY)) {
+    if (ruby_stack_check())
+      rb_raise(rb_eArgError, "Recursive or excessively deep array input");
     if (RARRAY_LEN(value) == 0)
-      return mx::float32;
+      return requested.value_or(mx::float32);
     mx::Dtype type = mx::bool_;
     for (long i = 0; i < RARRAY_LEN(value); ++i) {
-      type =
-          mx::promote_types(type, infer_tensor_dtype(rb_ary_entry(value, i)));
-      if (type == mx::complex64)
-        break;
+      auto item = infer_tensor_dtype(rb_ary_entry(value, i), requested);
+      if (!item)
+        return std::nullopt;
+      if (!requested)
+        type = mx::promote_types(type, *item);
     }
-    return type;
+    return requested.value_or(type);
   }
+  if (!is_numeric_scalar(value))
+    return std::nullopt;
+  if (requested)
+    return requested;
   if (RB_TYPE_P(value, T_COMPLEX))
     return mx::complex64;
   if (RB_FLOAT_TYPE_P(value))
@@ -702,7 +713,19 @@ static mx::array build_tensor(VALUE value, mx::Dtype dtype) {
 static mx::array tensor_array_from_ruby(
     VALUE value,
     const std::optional<mx::Dtype>& dtype) {
-  auto type = dtype ? *dtype : infer_tensor_dtype(value);
+  auto inferred = infer_tensor_dtype(value, dtype);
+  if (!inferred) {
+    std::vector<mx::array> arrays;
+    arrays.reserve(RARRAY_LEN(value));
+    for (long i = 0; i < RARRAY_LEN(value); ++i) {
+      auto a = array_from_ruby(rb_ary_entry(value, i), dtype);
+      if (!arrays.empty() && arrays.front().shape() != a.shape())
+        throw std::invalid_argument("Cannot stack arrays of different shapes");
+      arrays.push_back(std::move(a));
+    }
+    return mx::stack(arrays, 0);
+  }
+  auto type = *inferred;
   if (type == mx::complex64)
     return build_tensor<mx::complex64_t>(value, type);
   if (type == mx::uint64)
