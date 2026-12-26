@@ -29,7 +29,7 @@ require_relative "../../../examples/benchmark/gpt2mini_example"
 
 LOCAL_MODELS = %i[transformer cnn mlp rnn karpathy_gpt2].freeze
 
-def benchmark_payload(model_name)
+def benchmark_report(model_name)
   seed = MLX::Core.array([0.0], MLX::Core.float32)
 
   trace = case model_name
@@ -81,7 +81,7 @@ def benchmark_payload(model_name)
     raise ArgumentError, "unknown benchmark model fixture: #{model_name.inspect}"
   end
 
-  JSON.parse(MLX::ONNX.export_graph_ir_json(trace, seed))
+  MLX::ONNX.export_onnx_compatibility_report(trace, seed)
 end
 
 def graph_report_from_payload(payload)
@@ -228,7 +228,7 @@ begin
     report, error = if mode == "submodule"
       run_submodule_coverage(spec)
     else
-      [graph_report_from_payload(benchmark_payload(key.to_sym)), nil]
+      [benchmark_report(key.to_sym), nil]
     end
 
     unsupported_ops_by_model[key] = report.fetch("unsupported_ops").sort
