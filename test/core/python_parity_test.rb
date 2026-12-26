@@ -290,6 +290,15 @@ class PythonParityTest < Minitest::Test
     end
   end
 
+  def test_checkpointed_training_and_quantized_inference
+    compare do
+      x = M.arange(8, dtype: M.float32).reshape(2, 4) / 4
+      y = M.array([[0.25, 0.5], [0.75, 1.0]])
+      check(:checkpointed_steps, x, y, namespace: :training)
+      check_layer(:Sequential, M.tile(x, [1, 16]))
+    end
+  end
+
   def test_initializers_and_learning_rate_schedules
     compare do
       x = M.zeros([3, 4])
@@ -406,14 +415,36 @@ class PythonParityTest < Minitest::Test
   end
 
   def layer_result(name, *inputs, **options)
-    layer = MLX::NN.const_get(name).new(**options)
+    if name == :Sequential
+      layer = MLX::NN::Sequential.new(MLX::NN::Linear.new(64, 4), MLX::NN::ReLU.new)
+      MLX::NN.quantize(layer, mode: "mxfp4")
+    else
+      layer = MLX::NN.const_get(name).new(**options)
+    end
     layer.eval if name == :QQLinear # CPU kernels require packed weights.
     output = layer.call(*inputs)
     parameters = MLX::Utils.tree_flatten(layer.parameters).sort_by(&:first)
     [output, parameters, M::Random.state.first]
   end
 
+  def checkpointed_steps(x, y)
+    model = MLX::NN::Sequential.new(MLX::NN::Linear.new(4, 8), MLX::NN::Tanh.new, MLX::NN::Linear.new(8, 2))
+    forward = MLX::NN::Utils.checkpoint(model)
+    loss = ->(a, b) { MLX::NN::Losses.mse_loss(forward.call(a), b) }
+    step = MLX::NN.value_and_grad(model, loss)
+    optimizer = MLX::Optimizers::MultiOptimizer.new(
+      [MLX::Optimizers::Adam.new(0.003, bias_correction: true), MLX::Optimizers::SGD.new(0.01, momentum: 0.9)],
+      filters: [->(path, _) { path.end_with?(".weight") }]
+    )
+    3.times.map do
+      value, grads = step.call(x, y)
+      optimizer.update(model, MLX::NN.average_gradients(grads))
+      [value, *[grads, model.parameters, optimizer.state].map { |tree| MLX::Utils.tree_flatten(tree).sort_by(&:first) }]
+    end
+  end
+
   def training(name, value, gradient, **options)
+    return seeded { checkpointed_steps(value, gradient) } if name == :checkpointed_steps
     if name == :value_and_grad
       loss = ->(w, x) { MLX::NN.silu(M.matmul(x, w.T)).square.mean }
       return M.value_and_grad(loss, argnums: [0, 1]).call(value, gradient)

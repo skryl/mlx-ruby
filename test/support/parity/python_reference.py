@@ -93,7 +93,27 @@ def result(value):
     return scalar(value)
 
 
+def checkpointed_steps(x, y):
+    mx.random.seed(1729)
+    model = nn.Sequential(nn.Linear(4, 8), nn.Tanh(), nn.Linear(8, 2))
+    forward = nn.utils.checkpoint(model)
+    step = nn.value_and_grad(model, lambda a, b: nn.losses.mse_loss(forward(a), b))
+    optimizer = optim.MultiOptimizer(
+        [optim.Adam(0.003, bias_correction=True), optim.SGD(0.01, momentum=0.9)],
+        filters=[lambda path, _: path.endswith(".weight")],
+    )
+    results = []
+    for _ in range(3):
+        value, grads = step(x, y)
+        optimizer.update(model, nn.average_gradients(grads))
+        trees = (grads, model.parameters(), optimizer.state)
+        results.append([value, *(sorted(tree_flatten(tree)) for tree in trees)])
+    return results
+
+
 def training(name, value, gradient, **options):
+    if name == "checkpointed_steps":
+        return checkpointed_steps(value, gradient)
     if name == "value_and_grad":
         def loss(w, x):
             return mx.mean(nn.silu(x @ w.T).square())
@@ -135,7 +155,11 @@ def run(module, name, args, options):
         return result(schedule(*operand(args)))
     if module == "layer":
         mx.random.seed(1729)
-        layer = getattr(nn, name)(**{k: operand(v) for k, v in options.items()})
+        if name == "Sequential":
+            layer = nn.Sequential(nn.Linear(64, 4), nn.ReLU())
+            nn.quantize(layer, mode="mxfp4")
+        else:
+            layer = getattr(nn, name)(**{k: operand(v) for k, v in options.items()})
         if name == "QQLinear":
             layer.eval()
         output = layer(*operand(args))
