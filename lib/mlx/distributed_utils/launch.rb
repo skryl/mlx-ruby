@@ -66,14 +66,13 @@ module MLX
       end
 
       def initialize(rank, host, python, cwd, files, env, command)
-        _ = python
         @host = host
         @is_local = host == "127.0.0.1"
         @pidfile = nil
         @killed = false
         @pid_buffer = +""
-        @launch_script = self.class.make_launch_script(rank, cwd, files, env, command, @is_local)
-        wrapped = @is_local ? @launch_script : "ssh -tt -o LogLevel=QUIET #{@host} #{Shellwords.escape(@launch_script)}"
+        @launch_script = self.class.make_launch_script(rank, python, cwd, files, env, command, @is_local)
+        wrapped = @is_local ? @launch_script : "ssh -tt -o LogLevel=QUIET #{Shellwords.escape(@host)} #{Shellwords.escape(@launch_script)}"
         @process = Handle.new(wrapped)
       end
 
@@ -84,7 +83,8 @@ module MLX
       end
 
       def preprocess_output(data, is_stdout: false)
-        _ = is_stdout
+        return data unless is_stdout
+
         if @pidfile.nil?
           @pid_buffer << data
           return "" unless @pid_buffer.include?("\n")
@@ -109,22 +109,23 @@ module MLX
         end
 
         cmd = self.class.make_kill_script(@pidfile)
-        cmd = "ssh #{@host} #{Shellwords.escape(cmd)}" unless @is_local
+        cmd = "ssh #{Shellwords.escape(@host)} #{Shellwords.escape(cmd)}" unless @is_local
         stdout, = Open3.capture3("/bin/bash", "-lc", cmd)
         @killed = stdout.strip == "1"
       rescue StandardError
         @killed = true
       end
 
-      def self.make_launch_script(rank, cwd, files, env, command, is_local)
+      def self.make_launch_script(rank, python = nil, cwd, files, env, command, is_local)
         script = +""
         script << "stty -echo; " unless is_local
         script << "pidfile=$(mktemp); "
         script << "echo $$ > $pidfile; "
         script << "printf \"%s\\n\" $pidfile; "
 
-        d = cwd || Dir.pwd
-        script << "if [[ -d #{d.inspect} ]]; then cd #{d.inspect}; else echo 'Failed to change directory to' #{d.inspect} >2; fi; "
+        directory = Shellwords.escape(cwd || Dir.pwd)
+        script << "if [[ -d #{directory} ]]; then cd -- #{directory}; "
+        script << "else echo 'Failed to change directory to' #{directory} >&2; fi; "
 
         env.each do |entry|
           key, value = entry.split("=", 2)
@@ -135,12 +136,15 @@ module MLX
         end
 
         files.each do |env_name, content|
+          raise ArgumentError, "Invalid file variable" unless env_name.match?(/\A[a-zA-Z_][a-zA-Z0-9_]*\z/)
+
           script << "fname=$(mktemp); "
           script << "echo #{Shellwords.escape(content.to_s)} >$fname; "
           script << "export #{env_name}=$fname; "
         end
 
         script << "export MLX_RANK=#{rank}; "
+        command = [python, *command] if python && command.first != python
         command_str = command.map { |arg| Shellwords.escape(arg.to_s) }.join(" ")
         script << "cmd=(#{command_str}); "
         script << "exec \"${cmd[@]}\""
@@ -149,7 +153,9 @@ module MLX
 
       def self.make_kill_script(pidfile)
         script = +""
+        pidfile = Shellwords.escape(pidfile)
         script << "pid=$(cat #{pidfile}); "
+        script << "[[ $pid =~ ^[1-9][0-9]*$ ]] || exit 1; "
         script << "if ps -p $pid >/dev/null; then "
         script << "    kill $pid; "
         script << "    echo 1; "
@@ -185,7 +191,7 @@ module MLX
         env = Array(launch_arg(args, :env, [])).dup
         env << "MLX_RING_VERBOSE=1" if launch_arg(args, :verbose, false)
         cwd = launch_arg(args, :cwd, nil)
-        python = launch_arg(args, :python, RbConfig.ruby)
+        python = launch_arg(args, :python)
 
         log(launch_arg(args, :verbose, false), "Running #{command.map(&:to_s).join(' ')}")
         launch_with_io(
@@ -213,7 +219,7 @@ module MLX
 
         repeat_hosts = launch_arg(args, :repeat_hosts, 1).to_i
         cwd = launch_arg(args, :cwd, nil)
-        python = launch_arg(args, :python, RbConfig.ruby)
+        python = launch_arg(args, :python)
 
         log(launch_arg(args, :verbose, false), "Running #{command.map(&:to_s).join(' ')}")
         launch_with_io(
@@ -236,21 +242,32 @@ module MLX
         )
       end
 
-      def launch_jaccl(_parser, hosts, args, command)
+      def launch_jaccl(parser, hosts, args, command)
         if hosts.empty? || hosts.first.ips.nil? || hosts.first.ips.empty?
           raise ArgumentError, "Rank 0 should have an IP reachable from all other ranks"
         end
 
         have_rdmas = hosts.all? { |h| h.rdma.is_a?(Array) && h.rdma.length == hosts.length }
-        have_nulls = hosts.each_with_index.all? { |h, i| h.rdma[i].nil? }
-        raise ArgumentError, "Malformed hostfile for jaccl backend" unless have_rdmas && have_nulls
+        parser_error(parser, "Number of RDMA devices does not match hosts") unless have_rdmas
+        unless hosts.each_with_index.all? { |h, i| h.rdma[i].nil? }
+          parser_error(parser, "The RDMA device for each host itself must be null")
+        end
+        ring = launch_arg(args, :backend, "").to_s == "jaccl-ring"
+        hosts.each_with_index do |host, rank|
+          peers = ring ? [(rank - 1) % hosts.size, (rank + 1) % hosts.size] : hosts.each_index
+          peers.each do |peer|
+            next if peer == rank || !Array(host.rdma[peer]).empty?
+
+            parser_error(parser, "No RDMA device for #{host.ssh_hostname} to #{hosts[peer].ssh_hostname}")
+          end
+        end
 
         env = Array(launch_arg(args, :env, [])).dup
         env << "MLX_JACCL_COORDINATOR=#{hosts.first.ips.first}:#{launch_arg(args, :starting_port, 32_323).to_i}"
-        env << "MLX_JACCL_RING=1" if launch_arg(args, :backend, "").to_s == "jaccl-ring"
+        env << "MLX_JACCL_RING=1" if ring
         files = { "MLX_IBV_DEVICES" => JSON.dump(hosts.map(&:rdma)) }
         cwd = launch_arg(args, :cwd, nil)
-        python = launch_arg(args, :python, RbConfig.ruby)
+        python = launch_arg(args, :python)
 
         log(launch_arg(args, :verbose, false), "Running #{command.map(&:to_s).join(' ')}")
         launch_with_io(
@@ -305,6 +322,8 @@ module MLX
           cmd += ["-cwd", cwd] unless cwd.nil? || cwd.empty?
           env.each { |entry| cmd += ["-x", entry] }
           Array(launch_arg(args, :mpi_arg, [])).each { |entry| cmd += Shellwords.split(entry.to_s) }
+          interpreter = launch_arg(args, :python)
+          command = [interpreter, *command] if interpreter && command.first != interpreter
           cmd += ["--"] + command
 
           log(launch_arg(args, :verbose, false), "Running #{cmd.join(' ')}")
@@ -330,11 +349,11 @@ module MLX
           cwd: nil,
           nccl_port: 12_345,
           verify_script: true,
-          python: RbConfig.ruby
+          python: nil
         }
 
         parser = OptionParser.new do |o|
-          o.on("--print-python") { opts[:print_python] = true }
+          o.on("--print-ruby", "--print-python") { opts[:print_python] = true }
           o.on("--verbose") { opts[:verbose] = true }
           o.on("--hosts HOSTS") { |v| opts[:hosts] = v }
           o.on("--repeat-hosts N", Integer) { |v| opts[:repeat_hosts] = v }
@@ -349,18 +368,20 @@ module MLX
           o.on("--cwd DIR") { |v| opts[:cwd] = v }
           o.on("--nccl-port PORT", Integer) { |v| opts[:nccl_port] = v }
           o.on("--no-verify-script") { opts[:verify_script] = false }
-          o.on("--python PATH") { |v| opts[:python] = v }
+          o.on("--ruby PATH", "--python PATH") { |v| opts[:python] = v }
         end
         rest_argv = argv.dup
         parser.order!(rest_argv)
         rest = rest_argv
 
         if opts[:print_python]
-          puts opts[:python]
+          puts(opts[:python] || RbConfig.ruby)
           return 0
         end
-        parser_error(parser, "No script is provided") if rest.empty?
         rest.shift if rest.first == "--"
+        parser_error(parser, "No script is provided") if rest.empty?
+        positive_number(opts[:repeat_hosts])
+        positive_number(opts[:connections_per_ip])
 
         hostfile = if opts[:hostfile]
           Hostfile.from_file(opts[:hostfile])
@@ -370,7 +391,7 @@ module MLX
 
         opts[:backend] = hostfile.backend if opts[:backend].nil? && !hostfile.backend.to_s.empty?
         if opts[:backend].nil?
-          opts[:backend] = MLX::Core.distributed_is_available("nccl") ? "nccl" : "ring"
+          opts[:backend] = MLX::Core.cuda_is_available ? "nccl" : "ring"
         end
         opts[:env] = hostfile.envs + opts[:env]
 
@@ -379,45 +400,56 @@ module MLX
         script = Pathname.new(command_name)
         explicit_path = command_name.include?(File::SEPARATOR) || command_name.start_with?(".", "~")
 
-        if explicit_path && script.file?
-          command[0] = opts[:python]
-          command.insert(1, script.realpath.to_s)
-        elsif (resolved = find_executable(command_name))
-          command[0] = resolved
-        elsif script.file?
-          command[0] = opts[:python]
-          command.insert(1, script.realpath.to_s)
-        elsif opts[:verify_script]
-          raise ArgumentError, "Invalid script or command #{command.first}"
+        if opts[:verify_script] && !opts[:python]
+          if !explicit_path && (resolved = find_executable(command_name))
+            command[0] = resolved
+          elsif script.file?
+            command[0] = script.realpath.to_s
+            command.unshift(RbConfig.ruby) if script.extname == ".rb" || !script.executable?
+          else
+            raise ArgumentError, "Invalid script or command #{command.first}"
+          end
         end
 
-        args = opts
-        case opts[:backend]
-        when "ring"
-          launch_ring(parser, hostfile.hosts, args, command)
-        when "mpi"
-          launch_mpi(parser, hostfile.hosts, args, command)
-        when "nccl"
-          launch_nccl(parser, hostfile.hosts, args, command)
-        when "jaccl", "jaccl-ring"
-          launch_jaccl(parser, hostfile.hosts, args, command)
-        else
-          parser_error(parser, "The backend should be one of {'ring', 'mpi', 'nccl', 'jaccl', 'jaccl-ring'}")
-        end
-        0
+        status = dispatch_launch(parser, hostfile.hosts, opts, command)
+        return status if status.is_a?(Integer)
+
+        failure = status.find { |code, killed| !killed && code && !code.zero? }
+        return 0 unless failure
+
+        code = failure.first
+        code.negative? ? 128 - code : code
       end
 
       private
+
+      def dispatch_launch(parser, hosts, args, command)
+        case args[:backend]
+        when "ring"
+          launch_ring(parser, hosts, args, command)
+        when "mpi"
+          launch_mpi(parser, hosts, args, command)
+        when "nccl"
+          launch_nccl(parser, hosts, args, command)
+        when "jaccl", "jaccl-ring"
+          launch_jaccl(parser, hosts, args, command)
+        else
+          parser_error(parser, "The backend should be one of {'ring', 'mpi', 'nccl', 'jaccl', 'jaccl-ring'}")
+        end
+      end
 
       def launch_with_io(command_class, arguments, verbose)
         stop = false
         lock = Mutex.new
         exit_codes = Array.new(arguments.length) { [nil, nil] }
+        queues = Array.new(arguments.length) { SizedQueue.new(16) }
+        input = Thread.new { broadcast_input(queues) }
 
         workers = arguments.each_with_index.map do |(args, kwargs), rank|
           Thread.new do
             command = command_class.new(*args, **kwargs)
             proc = command.process
+            stdin_thread = Thread.new { stream_input(queues[rank], proc.stdin) }
 
             stdout_thread = Thread.new do
               stream_output(proc.stdout, $stdout, command, true)
@@ -435,6 +467,8 @@ module MLX
               sleep 0.05
             end
 
+            queues[rank].close
+            stdin_thread.join
             stdout_thread.join
             stderr_thread.join
             exit_codes[rank] = command.exit_status
@@ -448,11 +482,46 @@ module MLX
             else
               log(verbose, "Node with rank #{rank} completed")
             end
+          rescue StandardError
+            lock.synchronize { stop = true }
+            raise
+          ensure
+            queues[rank].close
           end
         end
 
         workers.each(&:join)
         exit_codes
+      ensure
+        lock.synchronize { stop = true }
+        input&.kill&.join
+        workers&.each(&:join)
+      end
+
+      def broadcast_input(queues)
+        loop do
+          chunk = $stdin.readpartial(8192)
+          queues.each do |queue|
+            queue.push(chunk)
+          rescue ClosedQueueError
+            next
+          end
+        end
+      rescue EOFError, IOError
+        nil
+      ensure
+        queues.each(&:close)
+      end
+
+      def stream_input(queue, io)
+        while (chunk = queue.pop)
+          io.write(chunk)
+        end
+      rescue Errno::EPIPE, IOError
+        nil
+      ensure
+        queue.close
+        io.close
       end
 
       def stream_output(io, output, command, is_stdout)
@@ -466,6 +535,8 @@ module MLX
         end
       rescue EOFError, IOError
         nil
+      ensure
+        io.close
       end
 
       def parser_error(parser, message)
@@ -479,7 +550,7 @@ module MLX
       def launch_arg(args, key, default = nil)
         if args.respond_to?(key)
           args.public_send(key)
-        elsif args.respond_to?(:[])
+        elsif args.is_a?(Hash)
           args[key]
         else
           default

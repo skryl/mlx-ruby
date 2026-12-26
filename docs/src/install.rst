@@ -8,98 +8,104 @@ Build and Install
 Ruby Installation
 -------------------
 
-MLX is available on RubyGems. All you have to do to use MLX with your own Apple
-silicon computer is
+The gem compiles MLX and the Ruby extension during installation. Use Ruby
+3.3 or newer with development headers, a C++20 compiler, CMake 3.25 or newer
+and ``make``. Install the dependencies for your platform below,
+then install the gem.
 
 .. code-block:: shell
 
     gem install mlx
+    mlx --version
+    mlx --cmake-dir
 
-To install from RubyGems your system must meet the following requirements:
+The version command reports the installed gem version. The directory
+contains the matching ``MLXConfig.cmake`` for custom extensions. For a
+version available only on a branch, follow the source build instructions.
+The gem remains installable on Ruby 3.3. GitHub Actions covers Ruby 3.4,
+4.0 and 4.1 on Linux CPU and Apple silicon Metal. On Ruby 4.1 use Bundler
+4.1.4 or newer for a source checkout.
 
-- Using an M series chip (Apple silicon)
-- Using a native Ruby >= 3.3
-- macOS >= 14.0
+Apple silicon
+^^^^^^^^^^^^^
 
-.. note::
-    MLX is only available on devices running macOS >= 14.0 and higher.
-
-CUDA
-^^^^
-
-The Ruby gem currently ships with Apple-Silicon native Metal builds only.
-
-This feature is not yet exposed from the Ruby gem.
-
-CPU-only (Linux)
-^^^^^^^^^^^^^^^^
-
-Linux builds are currently not supported by this Ruby release.
-
-Troubleshooting
-^^^^^^^^^^^^^^^
-
-*My OS and Ruby versions are in the required range but RubyGems still does not find
-a matching distribution.*
-
-Probably you are using a non-native Ruby. The output of
+Use native arm64 Ruby on macOS 14 or newer, Xcode 15 or newer and the
+Metal toolchain. Check your Ruby architecture and install the toolchain
+if Xcode did not include it.
 
 .. code-block:: shell
 
-  ruby -e 'puts RbConfig::CONFIG["host_cpu"]'
+    ruby -rrbconfig -e 'puts RbConfig::CONFIG["host_cpu"]'
+    xcodebuild -downloadComponent MetalToolchain
+    xcrun --find metal
 
-should be ``arm``. If it is ``i386`` (and you have M series machine) then you
-are using a non-native Ruby. Switch your Ruby to a native Ruby. A good
-way to do this is with `Conda <https://stackoverflow.com/q/65415996>`_.
+Linux
+^^^^^
 
+For a CPU build on Ubuntu 24.04, install the following packages.
+
+.. code-block:: shell
+
+    sudo apt-get update
+    sudo apt-get install build-essential cmake libopenblas-dev liblapacke-dev
+
+For a CUDA build, first install the CUDA toolkit and cuDNN development
+libraries as described below. Set ``MLX_BUILD_CUDA=ON`` during installation.
+
+Verify the selected device
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+The gem defaults to CPU on every platform. Set ``MLX_DEFAULT_DEVICE`` before
+loading it. An unavailable backend falls back to CPU. If you require Metal,
+check both the selected device and the result of an operation.
+
+.. code-block:: shell
+
+    MLX_DEFAULT_DEVICE=metal ruby -e '
+      require "mlx"
+      mx = MLX::Core
+      abort "Metal unavailable" unless mx.metal_is_available && mx.default_device == mx.gpu
+      p mx.device_info(mx.gpu)
+      p mx.arange(4, dtype: mx.float32, stream: mx.gpu).sum.item
+    '
+
+The last line should print ``6.0``. In a Bundler project, run the same
+command with ``bundle exec ruby``. See :doc:`usage/using_streams` for
+per-operation device selection.
 
 Build from source
 -----------------
 
-Build Requirements
-^^^^^^^^^^^^^^^^^^
-
-- A C++ compiler with C++20 support (e.g. Clang >= 15.0)
-- `cmake <https://cmake.org/>`_ -- version 3.25 or later, and ``make``
-- Xcode >= 15.0 and macOS SDK >= 14.0
-
-.. note::
-   Ensure your shell environment is native ``arm``, not ``x86`` via Rosetta. If
-   the output of ``uname -p`` is ``x86``, see the :ref:`troubleshooting section <build shell>` below.
-
 Ruby Gem Source Build
 ^^^^^^^^^^^^^^^^^^^^^^
 
-To build and install the MLX Ruby gem from source, first clone this repo:
+For a development version, add ``--branch BRANCH_NAME`` to the clone command.
+Use ``update/mlx-0.33.0`` to try the 0.33.0 changes before they reach ``main``.
 
 .. code-block:: shell
 
-   git clone --recurse-submodules https://github.com/skryl/mlx-ruby.git && cd mlx-ruby
+   git clone --recurse-submodules https://github.com/skryl/mlx-ruby.git
+   cd mlx-ruby
 
-If you cloned without submodules, initialize them before building:
+If you cloned without submodules, initialize them before building.
 
 .. code-block:: shell
 
    git submodule update --init --recursive
 
-Then build the gem and install locally:
+Then build the gem and install it locally.
 
 .. code-block:: shell
 
   bundle install
   gem build mlx.gemspec
-  gem install ./mlx-<version>.gem
+  gem install ./mlx-0.33.0.gem
 
-For testing the extension locally during development:
-
-.. code-block:: shell
-
-  bundle exec rake test
-
-Run the tests with:
+To work on the extension, use the local build and test tasks.
 
 .. code-block:: shell
 
+  bundle exec rake build
   bundle exec rake test
 
 C++ API
@@ -107,15 +113,14 @@ C++ API
 
 .. _cpp install:
 
-Currently, MLX must be built and installed from source.
-
-Similarly to the ruby library, to build and install the MLX C++ library start
-by cloning MLX from `its GitHub repo
-<https://github.com/ml-explore/mlx>`_:
+To build an extension against the same runtime as the gem, point CMake
+to the directory printed by ``mlx --cmake-dir``. For an independent C++
+build, clone the corresponding version of upstream MLX.
 
 .. code-block:: shell
 
-   git clone git@github.com:ml-explore/mlx.git mlx && cd mlx
+   git clone --branch v0.33.0 https://github.com/ml-explore/mlx.git
+   cd mlx
 
 Create a build directory and run CMake and make:
 
@@ -210,7 +215,7 @@ THE ``MLX_METAL_JIT`` flag minimizes the size of the MLX Metal library which
 contains pre-built GPU kernels. This substantially reduces the size of the
 Metal library by run-time compiling kernels the first time they are used in MLX
 on a given machine. Note run-time compilation incurs a cold-start cost which can
-be anwywhere from a few hundred millisecond to a few seconds depending on the
+be anywhere from a few hundred milliseconds to a few seconds depending on the
 application. Once a kernel is compiled, it will be cached by the system. The
 Metal kernel cache persists across reboots.
 
@@ -248,7 +253,7 @@ When building either the Ruby or C++ APIs make sure to pass the cmake flag
 
 .. code-block:: shell
 
-  CMAKE_ARGS="-DMLX_BUILD_CUDA=ON" bundle install
+  MLX_BUILD_CUDA=ON gem install mlx
 
 To build the C++ package run:
 

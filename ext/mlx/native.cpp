@@ -1,13 +1,19 @@
 #include <ruby.h>
+#include <ruby/debug.h>
+#include <ruby/encoding.h>
+#include <ruby/io/buffer.h>
 #include <ruby/thread.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <exception>
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -17,19 +23,24 @@
 #include <variant>
 #include <vector>
 
+#include <mlx_ruby/array.hpp>
 #include <nlohmann/json.hpp>
 
+#include "../mlx-onnx/native.hpp"
+#include "dlpack.hpp"
 #include "mlx/array.h"
+#include "mlx/backend/cuda/cuda.h"
 #include "mlx/backend/metal/metal.h"
 #include "mlx/compile.h"
+#include "mlx/config.h"
 #include "mlx/device.h"
 #include "mlx/distributed/distributed.h"
 #include "mlx/distributed/ops.h"
 #include "mlx/dtype.h"
 #include "mlx/einsum.h"
-#include "mlx/fft.h"
-#include "mlx/fast.h"
 #include "mlx/export.h"
+#include "mlx/fast.h"
+#include "mlx/fft.h"
 #include "mlx/graph_utils.h"
 #include "mlx/io.h"
 #include "mlx/linalg.h"
@@ -40,7 +51,6 @@
 #include "mlx/transforms.h"
 #include "mlx/utils.h"
 #include "mlx/version.h"
-#include "../mlx-onnx/native.hpp"
 
 namespace mx = mlx::core;
 namespace mxfft = mlx::core::fft;
@@ -57,6 +67,7 @@ static VALUE cDtype;
 static VALUE cArray;
 static VALUE cDevice;
 static VALUE cStream;
+static VALUE cThreadLocalStream;
 static VALUE cFunction;
 static VALUE cFunctionExporter;
 static VALUE cGroup;
@@ -88,6 +99,7 @@ struct StreamWrapper {
 
 struct GroupWrapper {
   std::optional<mxdist::Group> group;
+  bool native_sum_scatter = false;
 };
 
 struct FunctionWrapper {
@@ -556,32 +568,57 @@ static mx::array cast_if_needed(mx::array a, const std::optional<mx::Dtype>& dty
   return a;
 }
 
+static mx::complex64_t complex_from_ruby(VALUE value) {
+  return {
+      static_cast<float>(NUM2DBL(rb_complex_real(value))),
+      static_cast<float>(NUM2DBL(rb_complex_imag(value)))};
+}
+
+static mx::Dtype integer_dtype(VALUE value) {
+  if (RB_TYPE_P(value, T_BIGNUM) && RBIGNUM_POSITIVE_P(value) &&
+      NUM2ULL(value) > INT64_MAX) {
+    return mx::uint64;
+  }
+  auto n = NUM2LL(value);
+  return n < INT32_MIN || n > INT32_MAX ? mx::int64 : mx::int32;
+}
+
 static mx::array scalar_array_from_ruby(VALUE value, const std::optional<mx::Dtype>& dtype) {
   if (RB_TYPE_P(value, T_TRUE) || RB_TYPE_P(value, T_FALSE)) {
-    auto a = mx::array(value == Qtrue);
-    return cast_if_needed(std::move(a), dtype);
+    return mx::array(value == Qtrue, dtype.value_or(mx::bool_));
   }
   if (RB_INTEGER_TYPE_P(value)) {
-    auto a = mx::array(static_cast<int64_t>(NUM2LL(value)), mx::int64);
-    return cast_if_needed(std::move(a), dtype);
+    auto type = dtype ? *dtype : integer_dtype(value);
+    if (type == mx::uint64)
+      return mx::array(static_cast<uint64_t>(NUM2ULL(value)), type);
+    return mx::array(static_cast<int64_t>(NUM2LL(value)), type);
   }
-  if (RB_FLOAT_TYPE_P(value)) {
-    auto a = mx::array(NUM2DBL(value));
-    return cast_if_needed(std::move(a), dtype);
-  }
-  rb_raise(rb_eTypeError, "expected boolean, integer, or float");
-  return mx::array(0.0f);
+  if (RB_FLOAT_TYPE_P(value))
+    return mx::array(NUM2DBL(value), dtype.value_or(mx::float32));
+  if (RB_TYPE_P(value, T_COMPLEX))
+    return mx::array(complex_from_ruby(value), dtype.value_or(mx::complex64));
+  rb_raise(rb_eTypeError, "expected boolean, integer, float, or complex value");
 }
 
 static mx::array array_from_ruby(VALUE value, const std::optional<mx::Dtype>& dtype);
 
 static bool is_numeric_scalar(VALUE value) {
   return RB_INTEGER_TYPE_P(value) || RB_FLOAT_TYPE_P(value) ||
-      RB_TYPE_P(value, T_TRUE) || RB_TYPE_P(value, T_FALSE);
+      RB_TYPE_P(value, T_COMPLEX) || RB_TYPE_P(value, T_TRUE) ||
+      RB_TYPE_P(value, T_FALSE);
 }
 
 template <typename T>
 static T scalar_value_from_ruby(VALUE value) {
+  if (RB_TYPE_P(value, T_COMPLEX)) {
+    if constexpr (std::is_same_v<T, mx::complex64_t>)
+      return complex_from_ruby(value);
+    value = rb_complex_real(value);
+  }
+  if constexpr (std::is_same_v<T, uint64_t>) {
+    if (RB_INTEGER_TYPE_P(value))
+      return NUM2ULL(value);
+  }
   if (RB_INTEGER_TYPE_P(value)) {
     return static_cast<T>(NUM2LL(value));
   }
@@ -632,44 +669,92 @@ static void infer_shape_and_flatten_typed(
   flat.push_back(scalar_value_from_ruby<T>(value));
 }
 
-static void infer_shape_and_flatten(
+// A missing type means the list contains an array or array provider. Those
+// inputs must stay in the graph instead of being flattened to host scalars.
+static std::optional<mx::Dtype> infer_tensor_dtype(
     VALUE value,
-    size_t depth,
-    mx::Shape& shape,
-    std::vector<double>& flat) {
-  infer_shape_and_flatten_typed<double>(value, depth, shape, flat);
+    const std::optional<mx::Dtype>& requested) {
+  if (RB_TYPE_P(value, T_ARRAY)) {
+    if (ruby_stack_check())
+      rb_raise(rb_eArgError, "Recursive or excessively deep array input");
+    if (RARRAY_LEN(value) == 0)
+      return requested.value_or(mx::float32);
+    mx::Dtype type = mx::bool_;
+    for (long i = 0; i < RARRAY_LEN(value); ++i) {
+      auto item = infer_tensor_dtype(rb_ary_entry(value, i), requested);
+      if (!item)
+        return std::nullopt;
+      if (!requested)
+        type = mx::promote_types(type, *item);
+    }
+    return requested.value_or(type);
+  }
+  if (!is_numeric_scalar(value))
+    return std::nullopt;
+  if (requested)
+    return requested;
+  if (RB_TYPE_P(value, T_COMPLEX))
+    return mx::complex64;
+  if (RB_FLOAT_TYPE_P(value))
+    return mx::float32;
+  if (RB_INTEGER_TYPE_P(value))
+    return integer_dtype(value);
+  return mx::bool_;
 }
 
-static mx::array tensor_array_from_ruby(VALUE value, const std::optional<mx::Dtype>& dtype) {
-  mx::Dtype target_dtype = dtype.value_or(mx::float32);
-  mx::Dtype build_dtype = target_dtype;
+template <typename T>
+static mx::array build_tensor(VALUE value, mx::Dtype dtype) {
+  mx::Shape shape;
+  std::vector<T> data;
+  infer_shape_and_flatten_typed<T>(value, 0, shape, data);
+  size_t size = 1;
+  for (int n : shape)
+    size *= n;
+  if (size != data.size())
+    rb_raise(rb_eArgError, "inconsistent nested array depth");
+  return mx::array(data.begin(), shape, dtype);
+}
 
-  // MLX does not support float64 on GPU. Build with float32 and cast only
-  // when a different target dtype was explicitly requested.
-  if (build_dtype == mx::float64) {
-    build_dtype = mx::float32;
+static mx::array tensor_array_from_ruby(
+    VALUE value,
+    const std::optional<mx::Dtype>& dtype) {
+  auto inferred = infer_tensor_dtype(value, dtype);
+  if (!inferred) {
+    std::vector<mx::array> arrays;
+    arrays.reserve(RARRAY_LEN(value));
+    for (long i = 0; i < RARRAY_LEN(value); ++i) {
+      auto a = array_from_ruby(rb_ary_entry(value, i), dtype);
+      if (!arrays.empty() && arrays.front().shape() != a.shape())
+        throw std::invalid_argument("Cannot stack arrays of different shapes");
+      arrays.push_back(std::move(a));
+    }
+    return mx::stack(arrays, 0);
   }
-
-  if (build_dtype == mx::float32) {
+  auto type = *inferred;
+  if (type == mx::complex64)
+    return build_tensor<mx::complex64_t>(value, type);
+  if (type == mx::uint64)
+    return build_tensor<uint64_t>(value, type);
+  if (type == mx::int64)
+    return build_tensor<int64_t>(value, type);
+  if (type == mx::float32) {
     mx::Shape shape;
     std::vector<float> data;
     infer_shape_and_flatten_typed<float>(value, 0, shape, data);
-    mx::array a(data.begin(), shape, build_dtype);
-    if (target_dtype != build_dtype) {
-      a = mx::astype(std::move(a), target_dtype);
-    }
-    return a;
-  } else {
-    mx::Shape shape;
-    std::vector<double> data;
-    infer_shape_and_flatten(value, 0, shape, data);
-    mx::array a(data.begin(), shape, build_dtype);
-    if (target_dtype != build_dtype) {
-      a = mx::astype(std::move(a), target_dtype);
-    }
-    return a;
+    size_t size = 1;
+    for (int n : shape)
+      size *= n;
+    if (size != data.size())
+      rb_raise(rb_eArgError, "inconsistent nested array depth");
+    return mx::array(data.begin(), shape, type);
   }
+  return build_tensor<double>(value, type);
 }
+
+static mx::array byte_array_from_ruby(
+    VALUE value,
+    const std::optional<mx::Dtype>& dtype,
+    VALUE copy);
 
 static mx::array array_from_ruby(VALUE value, const std::optional<mx::Dtype>& dtype) {
   if (rb_obj_is_kind_of(value, cArray)) {
@@ -679,6 +764,28 @@ static mx::array array_from_ruby(VALUE value, const std::optional<mx::Dtype>& dt
   }
   if (RB_TYPE_P(value, T_ARRAY)) {
     return tensor_array_from_ruby(value, dtype);
+  }
+  if ((RB_TYPE_P(value, T_STRING) &&
+       rb_enc_get_index(value) == rb_ascii8bit_encindex()) ||
+      (RB_TYPE_P(value, T_DATA) && rb_obj_is_kind_of(value, rb_cIOBuffer))) {
+    return byte_array_from_ruby(value, dtype, Qnil);
+  }
+  if (!is_numeric_scalar(value)) {
+    for (auto id :
+         {cached_intern_id("__mlx_array__"),
+          cached_intern_id("__mlx__array__")}) {
+      if (rb_respond_to(value, id)) {
+        VALUE array = rb_funcall(value, id, 0);
+        if (!rb_obj_is_kind_of(array, cArray))
+          rb_raise(rb_eTypeError, "array accessor must return an MLX array");
+        return array_from_ruby(array, dtype);
+      }
+    }
+    if (rb_respond_to(value, cached_intern_id("__dlpack__"))) {
+      VALUE array =
+          rb_funcall(mCore, cached_intern_id("from_dlpack"), 1, value);
+      return array_from_ruby(array, dtype);
+    }
   }
   return scalar_array_from_ruby(value, dtype);
 }
@@ -699,9 +806,63 @@ static mx::array array_unwrap(VALUE object) {
   return wrapper->array;
 }
 
-static mx::Shape shape_from_ruby(VALUE value) {
+namespace mlx_ruby {
+mx::array unwrap_array(VALUE object) {
+  if (!rb_typeddata_is_kind_of(object, &array_data_type)) {
+    throw std::invalid_argument("expected MLX::Core::Array");
+  }
+  return array_unwrap(object);
+}
+
+VALUE wrap_array(const mx::array& array) {
+  return array_wrap(array);
+}
+} // namespace mlx_ruby
+
+// Ruby scalars are weak operands. Array operands keep their own dtype.
+// In particular, adding a Float to a half-precision tensor stays in that
+// precision, while a Float combined with an integer tensor promotes it.
+static mx::array operand_from_ruby(VALUE value, mx::Dtype dtype) {
+  if (!is_numeric_scalar(value) || RB_TYPE_P(value, T_COMPLEX))
+    return array_from_ruby(value, std::nullopt);
+  if (RB_FLOAT_TYPE_P(value) && !mx::issubdtype(dtype, mx::floating))
+    dtype = mx::float32;
+  if (RB_INTEGER_TYPE_P(value)) {
+    // As in MLX Python, range-check an integer tensor's operands before
+    // promoting the special case of a boolean tensor to int32.
+    if (mx::issubdtype(dtype, mx::integer) && dtype.size() < 8) {
+      const auto info = mx::iinfo(dtype);
+      const auto number = NUM2LL(value);
+      if (number < info.min || number > static_cast<int64_t>(info.max))
+        throw std::invalid_argument("Integer operand outside dtype range");
+    }
+    if (dtype == mx::bool_)
+      dtype = mx::int32;
+  }
+  return scalar_array_from_ruby(value, dtype);
+}
+
+static std::pair<mx::array, mx::array> binary_operands(VALUE a, VALUE b) {
+  if (rb_obj_is_kind_of(a, cArray)) {
+    auto lhs = array_unwrap(a);
+    return {lhs, operand_from_ruby(b, lhs.dtype())};
+  }
+  if (rb_obj_is_kind_of(b, cArray)) {
+    auto rhs = array_unwrap(b);
+    return {operand_from_ruby(a, rhs.dtype()), rhs};
+  }
+  return {array_from_ruby(a, std::nullopt), array_from_ruby(b, std::nullopt)};
+}
+
+static mx::Shape shape_from_ruby(VALUE value, bool allow_inferred = false) {
+  if (RB_INTEGER_TYPE_P(value)) {
+    const int dim = NUM2INT(value);
+    if (dim < 0 && !(allow_inferred && dim == -1))
+      rb_raise(rb_eArgError, "shape dimensions must be non-negative");
+    return mx::Shape{dim};
+  }
   if (!RB_TYPE_P(value, T_ARRAY)) {
-    rb_raise(rb_eTypeError, "shape must be an Array of integers");
+    rb_raise(rb_eTypeError, "shape must be an integer or an Array of integers");
   }
 
   const long len = RARRAY_LEN(value);
@@ -713,7 +874,7 @@ static mx::Shape shape_from_ruby(VALUE value) {
       rb_raise(rb_eTypeError, "shape dimensions must be integers");
     }
     const int v = NUM2INT(dim);
-    if (v < 0) {
+    if (v < 0 && !(allow_inferred && v == -1)) {
       rb_raise(rb_eArgError, "shape dimensions must be non-negative");
     }
     shape.push_back(static_cast<mx::ShapeElem>(v));
@@ -931,6 +1092,31 @@ static void collect_arrays_from_tree(VALUE value, std::vector<mx::array>& arrays
     arrays.push_back(array_unwrap(value));
     return;
   }
+  // Random.state always refers to the calling thread's key, including
+  // when it is nested in a tree passed to eval or get_array_buffer_size.
+  if (RB_TYPE_P(value, T_OBJECT) &&
+      rb_const_defined_at(mCore, cached_intern_id("RandomState")) &&
+      rb_obj_is_kind_of(
+          value, rb_const_get_at(mCore, cached_intern_id("RandomState")))) {
+    arrays.push_back(
+        array_unwrap(rb_funcall(value, cached_intern_id("first"), 0)));
+    return;
+  }
+  // Python Module subclasses dict. Its Ruby counterpart exposes a live
+  // state hash which can itself contain nested modules.
+  if (RB_TYPE_P(value, T_OBJECT) &&
+      rb_const_defined_at(mMLX, cached_intern_id("NN"))) {
+    VALUE nn = rb_const_get_at(mMLX, cached_intern_id("NN"));
+    ID module_id = cached_intern_id("Module");
+    if (rb_const_defined_at(nn, module_id) &&
+        rb_obj_is_kind_of(value, rb_const_get_at(nn, module_id))) {
+      value = rb_funcall(value, cached_intern_id("state"), 0);
+    }
+  }
+  // Struct and Data are Ruby's named tuple types.
+  if (RB_TYPE_P(value, T_STRUCT)) {
+    value = rb_funcall(value, cached_intern_id("deconstruct"), 0);
+  }
   if (RB_TYPE_P(value, T_ARRAY)) {
     const long len = RARRAY_LEN(value);
     for (long i = 0; i < len; ++i) {
@@ -1128,11 +1314,16 @@ static mx::Stream stream_unwrap(VALUE object) {
 
   StreamWrapper* wrapper = nullptr;
   TypedData_Get_Struct(object, StreamWrapper, &stream_data_type, wrapper);
+  if (rb_obj_is_kind_of(object, cThreadLocalStream)) {
+    return mx::stream_from_thread_local_stream(
+        mx::ThreadLocalStream(wrapper->stream.index, wrapper->stream.device));
+  }
   return wrapper->stream;
 }
 
-static VALUE group_wrap(const mxdist::Group& group) {
+static VALUE group_wrap(const mxdist::Group& group, bool native_sum_scatter) {
   auto* wrapper = new GroupWrapper();
+  wrapper->native_sum_scatter = native_sum_scatter;
   wrapper->group = group;
   return TypedData_Wrap_Struct(cGroup, &group_data_type, wrapper);
 }
@@ -1399,50 +1590,35 @@ static VALUE function_wrap_value_grad(
 
 struct RubyCallableCallPayload {
   VALUE callable;
-  const std::vector<VALUE>* argv;
+  VALUE args;
   int kw_splat;
 };
 
 static VALUE ruby_callable_call_protected(VALUE arg) {
   auto* payload = reinterpret_cast<RubyCallableCallPayload*>(arg);
-  const auto& ids = symbol_ids();
-  if (payload->kw_splat == RB_PASS_KEYWORDS) {
-    return rb_funcallv_kw(
-        payload->callable,
-        ids.call,
-        static_cast<int>(payload->argv->size()),
-        payload->argv->data(),
-        RB_PASS_KEYWORDS);
-  }
-  return rb_funcallv(
+  return rb_funcallv_kw(
       payload->callable,
-      ids.call,
-      static_cast<int>(payload->argv->size()),
-      payload->argv->data());
+      symbol_ids().call,
+      static_cast<int>(RARRAY_LEN(payload->args)),
+      RARRAY_CONST_PTR(payload->args),
+      payload->kw_splat);
 }
 
-static std::vector<mx::array> call_ruby_callable_as_array_vector(
-    VALUE callable,
-    const std::vector<mx::array>& inputs) {
-  std::vector<VALUE> ruby_args;
-  ruby_args.reserve(inputs.size());
-  for (const auto& input : inputs) {
-    ruby_args.push_back(array_wrap(input));
-  }
-
-  RubyCallableCallPayload payload{callable, &ruby_args, RB_NO_KEYWORDS};
+static VALUE
+call_ruby(VALUE callable, VALUE args, int kw_splat = RB_NO_KEYWORDS) {
+  // Keep all wrapped arguments in a Ruby array so the GC sees them even if
+  // tracing a large tree triggers a collection partway through the call.
+  RubyCallableCallPayload payload{callable, args, kw_splat};
   int state = 0;
   VALUE out = rb_protect(
       ruby_callable_call_protected, reinterpret_cast<VALUE>(&payload), &state);
-  if (state != 0) {
+  RB_GC_GUARD(args);
+  if (state) {
     VALUE err = rb_errinfo();
-    VALUE msg = rb_obj_as_string(err);
     rb_set_errinfo(Qnil);
-    throw std::runtime_error(StringValueCStr(msg));
+    throw std::runtime_error(string_from_ruby(err));
   }
-
-  bool was_scalar = false;
-  return array_sequence_from_ruby(out, &was_scalar);
+  return out;
 }
 
 static VALUE ruby_keyword_hash_from_arrays(const mx::Kwargs& kwargs) {
@@ -1457,29 +1633,12 @@ static VALUE ruby_keyword_hash_from_arrays(const mx::Kwargs& kwargs) {
 static std::vector<mx::array> call_ruby_callable_as_array_vector(
     VALUE callable,
     const mx::Args& args,
-    const mx::Kwargs& kwargs) {
-  std::vector<VALUE> ruby_args;
-  ruby_args.reserve(args.size() + (kwargs.empty() ? 0 : 1));
-  for (const auto& arg : args) {
-    ruby_args.push_back(array_wrap(arg));
-  }
-  int kw_splat = RB_NO_KEYWORDS;
-  if (!kwargs.empty()) {
-    ruby_args.push_back(ruby_keyword_hash_from_arrays(kwargs));
-    kw_splat = RB_PASS_KEYWORDS;
-  }
-
-  RubyCallableCallPayload payload{callable, &ruby_args, kw_splat};
-  int state = 0;
-  VALUE out = rb_protect(
-      ruby_callable_call_protected, reinterpret_cast<VALUE>(&payload), &state);
-  if (state != 0) {
-    VALUE err = rb_errinfo();
-    VALUE msg = rb_obj_as_string(err);
-    rb_set_errinfo(Qnil);
-    throw std::runtime_error(StringValueCStr(msg));
-  }
-
+    const mx::Kwargs& kwargs = {}) {
+  VALUE ruby_args = ruby_array_of_arrays(args);
+  if (!kwargs.empty())
+    rb_ary_push(ruby_args, ruby_keyword_hash_from_arrays(kwargs));
+  VALUE out = call_ruby(
+      callable, ruby_args, kwargs.empty() ? RB_NO_KEYWORDS : RB_PASS_KEYWORDS);
   bool was_scalar = false;
   return array_sequence_from_ruby(out, &was_scalar);
 }
@@ -1876,7 +2035,7 @@ static VALUE device_initialize(int argc, VALUE* argv, VALUE self) {
   VALUE index;
   rb_scan_args(argc, argv, "11", &type, &index);
 
-  const auto device_type = device_type_from_value(type);
+  const auto device_type = device_from_object_or_type(type).type;
   const int device_index = NIL_P(index) ? 0 : NUM2INT(index);
 
   DeviceWrapper* wrapper = nullptr;
@@ -1957,7 +2116,9 @@ static VALUE stream_device(VALUE self) {
 }
 
 static VALUE stream_equal(VALUE self, VALUE other) {
-  if (!rb_obj_is_kind_of(other, cStream)) {
+  if (!rb_obj_is_kind_of(other, cStream) ||
+      rb_obj_is_kind_of(self, cThreadLocalStream) !=
+          rb_obj_is_kind_of(other, cThreadLocalStream)) {
     return Qfalse;
   }
 
@@ -1974,8 +2135,10 @@ static VALUE stream_to_s(VALUE self) {
   TypedData_Get_Struct(self, StreamWrapper, &stream_data_type, wrapper);
 
   std::ostringstream out;
-  out << "#<MLX::Core::Stream index=" << wrapper->stream.index
-      << " device=:"
+  out << "#<MLX::Core::"
+      << (rb_obj_is_kind_of(self, cThreadLocalStream) ? "ThreadLocalStream"
+                                                      : "Stream")
+      << " index=" << wrapper->stream.index << " device=:"
       << (wrapper->stream.device.type == mx::Device::cpu ? "cpu" : "gpu")
       << ">";
 
@@ -2018,7 +2181,13 @@ static VALUE group_split(int argc, VALUE* argv, VALUE self) {
   if (wrapper == nullptr || !wrapper->group.has_value()) {
     rb_raise(rb_eRuntimeError, "invalid MLX::Core::Group");
   }
-  return group_wrap(wrapper->group->split(color_v, key_v));
+  try {
+    return group_wrap(
+        wrapper->group->split(color_v, key_v), wrapper->native_sum_scatter);
+  } catch (const std::exception& error) {
+    raise_std_exception(error);
+    return Qnil;
+  }
 }
 
 static VALUE group_to_s(VALUE self) {
@@ -2043,7 +2212,17 @@ static VALUE array_initialize(int argc, VALUE* argv, VALUE self) {
   try {
     VALUE value;
     VALUE dtype;
-    rb_scan_args(argc, argv, "11", &value, &dtype);
+    VALUE kwargs;
+    rb_scan_args(argc, argv, "11:", &value, &dtype, &kwargs);
+    if (!NIL_P(kwargs)) {
+      ID key = cached_intern_id("dtype");
+      VALUE keyword_type;
+      if (rb_get_kwargs(kwargs, &key, 0, 1, &keyword_type)) {
+        if (!NIL_P(dtype))
+          rb_raise(rb_eArgError, "multiple values for dtype");
+        dtype = keyword_type;
+      }
+    }
 
     ArrayWrapper* wrapper = nullptr;
     TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
@@ -2112,6 +2291,10 @@ static VALUE ruby_scalar_from_array(const mx::array& array) {
       return DBL2NUM(static_cast<double>(array.item<float>()));
     case mx::float64:
       return DBL2NUM(array.item<double>());
+    case mx::complex64: {
+      auto z = array.item<mx::complex64_t>();
+      return rb_complex_new(DBL2NUM(z.real()), DBL2NUM(z.imag()));
+    }
     default:
       rb_raise(rb_eTypeError, "unsupported dtype for scalar conversion");
       return Qnil;
@@ -2125,8 +2308,13 @@ static VALUE array_item(VALUE self) {
     rb_raise(rb_eRuntimeError, "item is only available for size-1 arrays");
   }
 
-  wrapper->array.eval();
-  return ruby_scalar_from_array(wrapper->array);
+  try {
+    wrapper->array.eval();
+    return ruby_scalar_from_array(wrapper->array);
+  } catch (const std::exception& error) {
+    raise_std_exception(error);
+    return Qnil;
+  }
 }
 
 template <typename ValueAt>
@@ -2147,203 +2335,109 @@ static VALUE build_nested_ruby_array(
   return out;
 }
 
-template <typename ValueAt>
-static VALUE build_flat_ruby_array(size_t size, ValueAt value_at) {
-  VALUE out = rb_ary_new_capa(static_cast<long>(size));
-  for (size_t i = 0; i < size; ++i) {
-    rb_ary_store(out, static_cast<long>(i), value_at(i));
-  }
-  return out;
-}
-
 static VALUE array_to_a(VALUE self) {
-  ArrayWrapper* wrapper = nullptr;
-  TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
+  try {
+    ArrayWrapper* wrapper = nullptr;
+    TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
+    if (wrapper->array.ndim() == 0) {
+      wrapper->array.eval();
+      return ruby_scalar_from_array(wrapper->array);
+    }
 
-  if (wrapper->array.ndim() == 0) {
-    wrapper->array.eval();
-    return ruby_scalar_from_array(wrapper->array);
-  }
+    auto flat = wrapper->array;
+    if (wrapper->array.ndim() == 1) {
+      wrapper->array.eval();
+    } else {
+      // Ruby reads host memory. A CPU result (e.g. float64) must remain
+      // readable even when the caller has switched back to a GPU stream.
+      flat = mx::contiguous(flat, false, mx::Device::cpu);
+      flat.eval();
+    }
 
-  if (wrapper->array.ndim() == 1) {
-    wrapper->array.eval();
-    const size_t size = wrapper->array.size();
-    switch (wrapper->array.dtype()) {
+    const auto& shape = flat.shape();
+    auto build = [&](auto value_at) {
+      if (flat.ndim() == 1) {
+        const auto stride = flat.strides()[0];
+        VALUE out = rb_ary_new_capa(flat.size());
+        for (size_t i = 0; i < flat.size(); ++i) {
+          rb_ary_store(out, i, value_at(i * stride));
+        }
+        return out;
+      }
+      size_t index = 0;
+      return build_nested_ruby_array(shape, 0, index, value_at);
+    };
+
+    switch (flat.dtype()) {
       case mx::bool_: {
-        const bool* data = wrapper->array.data<bool>();
-        return build_flat_ruby_array(size, [&](size_t i) { return data[i] ? Qtrue : Qfalse; });
+        const bool* data = flat.data<bool>();
+        return build([&](size_t i) { return data[i] ? Qtrue : Qfalse; });
       }
       case mx::uint8: {
-        const uint8_t* data = wrapper->array.data<uint8_t>();
-        return build_flat_ruby_array(size, [&](size_t i) { return UINT2NUM(data[i]); });
+        const uint8_t* data = flat.data<uint8_t>();
+        return build([&](size_t i) { return UINT2NUM(data[i]); });
       }
       case mx::uint16: {
-        const uint16_t* data = wrapper->array.data<uint16_t>();
-        return build_flat_ruby_array(size, [&](size_t i) { return UINT2NUM(data[i]); });
+        const uint16_t* data = flat.data<uint16_t>();
+        return build([&](size_t i) { return UINT2NUM(data[i]); });
       }
       case mx::uint32: {
-        const uint32_t* data = wrapper->array.data<uint32_t>();
-        return build_flat_ruby_array(size, [&](size_t i) { return UINT2NUM(data[i]); });
+        const uint32_t* data = flat.data<uint32_t>();
+        return build([&](size_t i) { return UINT2NUM(data[i]); });
       }
       case mx::uint64: {
-        const uint64_t* data = wrapper->array.data<uint64_t>();
-        return build_flat_ruby_array(size, [&](size_t i) { return ULL2NUM(data[i]); });
+        const uint64_t* data = flat.data<uint64_t>();
+        return build([&](size_t i) { return ULL2NUM(data[i]); });
       }
       case mx::int8: {
-        const int8_t* data = wrapper->array.data<int8_t>();
-        return build_flat_ruby_array(size, [&](size_t i) { return INT2NUM(data[i]); });
+        const int8_t* data = flat.data<int8_t>();
+        return build([&](size_t i) { return INT2NUM(data[i]); });
       }
       case mx::int16: {
-        const int16_t* data = wrapper->array.data<int16_t>();
-        return build_flat_ruby_array(size, [&](size_t i) { return INT2NUM(data[i]); });
+        const int16_t* data = flat.data<int16_t>();
+        return build([&](size_t i) { return INT2NUM(data[i]); });
       }
       case mx::int32: {
-        const int32_t* data = wrapper->array.data<int32_t>();
-        return build_flat_ruby_array(size, [&](size_t i) { return INT2NUM(data[i]); });
+        const int32_t* data = flat.data<int32_t>();
+        return build([&](size_t i) { return INT2NUM(data[i]); });
       }
       case mx::int64: {
-        const int64_t* data = wrapper->array.data<int64_t>();
-        return build_flat_ruby_array(size, [&](size_t i) { return LL2NUM(data[i]); });
+        const int64_t* data = flat.data<int64_t>();
+        return build([&](size_t i) { return LL2NUM(data[i]); });
       }
       case mx::float16: {
-        const mx::float16_t* data = wrapper->array.data<mx::float16_t>();
-        return build_flat_ruby_array(
-            size, [&](size_t i) { return DBL2NUM(static_cast<double>(data[i])); });
+        const mx::float16_t* data = flat.data<mx::float16_t>();
+        return build(
+            [&](size_t i) { return DBL2NUM(static_cast<double>(data[i])); });
       }
       case mx::bfloat16: {
-        const mx::bfloat16_t* data = wrapper->array.data<mx::bfloat16_t>();
-        return build_flat_ruby_array(
-            size, [&](size_t i) { return DBL2NUM(static_cast<double>(data[i])); });
+        const mx::bfloat16_t* data = flat.data<mx::bfloat16_t>();
+        return build(
+            [&](size_t i) { return DBL2NUM(static_cast<double>(data[i])); });
       }
       case mx::float32: {
-        const float* data = wrapper->array.data<float>();
-        return build_flat_ruby_array(
-            size, [&](size_t i) { return DBL2NUM(static_cast<double>(data[i])); });
+        const float* data = flat.data<float>();
+        return build(
+            [&](size_t i) { return DBL2NUM(static_cast<double>(data[i])); });
       }
       case mx::float64: {
-        const double* data = wrapper->array.data<double>();
-        return build_flat_ruby_array(size, [&](size_t i) { return DBL2NUM(data[i]); });
+        const double* data = flat.data<double>();
+        return build([&](size_t i) { return DBL2NUM(data[i]); });
+      }
+      case mx::complex64: {
+        const auto* data = flat.data<mx::complex64_t>();
+        return build([&](size_t i) {
+          return rb_complex_new(
+              DBL2NUM(data[i].real()), DBL2NUM(data[i].imag()));
+        });
       }
       default:
-        rb_raise(rb_eTypeError, "to_a unsupported for current dtype in this phase");
+        rb_raise(rb_eTypeError, "unsupported dtype for to_a");
         return Qnil;
     }
-  }
-
-  const mx::Shape shape = wrapper->array.shape();
-  mx::array flat = mx::reshape(
-      wrapper->array, mx::Shape{static_cast<mx::ShapeElem>(wrapper->array.size())});
-  flat.eval();
-
-  size_t idx = 0;
-  switch (flat.dtype()) {
-    case mx::bool_: {
-      const bool* data = flat.data<bool>();
-      return build_nested_ruby_array(
-          shape,
-          0,
-          idx,
-          [&](size_t i) { return data[i] ? Qtrue : Qfalse; });
-    }
-    case mx::uint8: {
-      const uint8_t* data = flat.data<uint8_t>();
-      return build_nested_ruby_array(
-          shape,
-          0,
-          idx,
-          [&](size_t i) { return UINT2NUM(data[i]); });
-    }
-    case mx::uint16: {
-      const uint16_t* data = flat.data<uint16_t>();
-      return build_nested_ruby_array(
-          shape,
-          0,
-          idx,
-          [&](size_t i) { return UINT2NUM(data[i]); });
-    }
-    case mx::uint32: {
-      const uint32_t* data = flat.data<uint32_t>();
-      return build_nested_ruby_array(
-          shape,
-          0,
-          idx,
-          [&](size_t i) { return UINT2NUM(data[i]); });
-    }
-    case mx::uint64: {
-      const uint64_t* data = flat.data<uint64_t>();
-      return build_nested_ruby_array(
-          shape,
-          0,
-          idx,
-          [&](size_t i) { return ULL2NUM(data[i]); });
-    }
-    case mx::int8: {
-      const int8_t* data = flat.data<int8_t>();
-      return build_nested_ruby_array(
-          shape,
-          0,
-          idx,
-          [&](size_t i) { return INT2NUM(data[i]); });
-    }
-    case mx::int16: {
-      const int16_t* data = flat.data<int16_t>();
-      return build_nested_ruby_array(
-          shape,
-          0,
-          idx,
-          [&](size_t i) { return INT2NUM(data[i]); });
-    }
-    case mx::int32: {
-      const int32_t* data = flat.data<int32_t>();
-      return build_nested_ruby_array(
-          shape,
-          0,
-          idx,
-          [&](size_t i) { return INT2NUM(data[i]); });
-    }
-    case mx::int64: {
-      const int64_t* data = flat.data<int64_t>();
-      return build_nested_ruby_array(
-          shape,
-          0,
-          idx,
-          [&](size_t i) { return LL2NUM(data[i]); });
-    }
-    case mx::float16: {
-      const mx::float16_t* data = flat.data<mx::float16_t>();
-      return build_nested_ruby_array(
-          shape,
-          0,
-          idx,
-          [&](size_t i) { return DBL2NUM(static_cast<double>(data[i])); });
-    }
-    case mx::bfloat16: {
-      const mx::bfloat16_t* data = flat.data<mx::bfloat16_t>();
-      return build_nested_ruby_array(
-          shape,
-          0,
-          idx,
-          [&](size_t i) { return DBL2NUM(static_cast<double>(data[i])); });
-    }
-    case mx::float32: {
-      const float* data = flat.data<float>();
-      return build_nested_ruby_array(
-          shape,
-          0,
-          idx,
-          [&](size_t i) { return DBL2NUM(static_cast<double>(data[i])); });
-    }
-    case mx::float64: {
-      const double* data = flat.data<double>();
-      return build_nested_ruby_array(
-          shape,
-          0,
-          idx,
-          [&](size_t i) { return DBL2NUM(data[i]); });
-    }
-    default:
-      rb_raise(rb_eTypeError, "to_a unsupported for current dtype in this phase");
-      return Qnil;
+  } catch (const std::exception& error) {
+    raise_std_exception(error);
+    return Qnil;
   }
 }
 
@@ -2365,13 +2459,26 @@ static VALUE array_to_s(VALUE self) {
   return rb_utf8_str_new(value.c_str(), static_cast<long>(value.size()));
 }
 
+static VALUE array_scalar_operand(VALUE self, VALUE other) {
+  try {
+    return array_wrap(operand_from_ruby(other, array_unwrap(self).dtype()));
+  } catch (const std::exception& error) {
+    raise_std_exception(error);
+    return Qnil;
+  }
+}
+
 static VALUE array_binary_op(VALUE self, VALUE other, const std::function<mx::array(mx::array, mx::array)>& op) {
   ArrayWrapper* wrapper = nullptr;
   TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
 
-  auto rhs = array_from_ruby(other, std::nullopt);
-  auto out = op(wrapper->array, rhs);
-  return array_wrap(out);
+  try {
+    auto rhs = operand_from_ruby(other, wrapper->array.dtype());
+    return array_wrap(op(wrapper->array, rhs));
+  } catch (const std::exception& error) {
+    raise_std_exception(error);
+    return Qnil;
+  }
 }
 
 static VALUE array_add(VALUE self, VALUE other) {
@@ -2396,7 +2503,7 @@ static VALUE array_aref(VALUE self, VALUE index) {
     TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
 
     if (!RB_INTEGER_TYPE_P(index)) {
-      rb_raise(rb_eTypeError, "index must be an integer in this phase");
+      rb_raise(rb_eTypeError, "index must be an integer");
     }
     if (wrapper->array.ndim() == 0) {
       rb_raise(rb_eArgError, "cannot index a scalar array");
@@ -2461,8 +2568,7 @@ static VALUE core_broadcast_shapes(int argc, VALUE* argv, VALUE) {
 
 static VALUE core_add(VALUE, VALUE a, VALUE b) {
   try {
-    mx::array lhs = array_from_ruby(a, std::nullopt);
-    mx::array rhs = array_from_ruby(b, std::nullopt);
+    auto [lhs, rhs] = binary_operands(a, b);
     return array_wrap(call_mx_array_without_gvl([&]() { return mx::add(lhs, rhs); }));
   } catch (const std::exception& error) {
     raise_std_exception(error);
@@ -2472,8 +2578,7 @@ static VALUE core_add(VALUE, VALUE a, VALUE b) {
 
 static VALUE core_subtract(VALUE, VALUE a, VALUE b) {
   try {
-    mx::array lhs = array_from_ruby(a, std::nullopt);
-    mx::array rhs = array_from_ruby(b, std::nullopt);
+    auto [lhs, rhs] = binary_operands(a, b);
     return array_wrap(call_mx_array_without_gvl([&]() { return mx::subtract(lhs, rhs); }));
   } catch (const std::exception& error) {
     raise_std_exception(error);
@@ -2483,8 +2588,7 @@ static VALUE core_subtract(VALUE, VALUE a, VALUE b) {
 
 static VALUE core_multiply(VALUE, VALUE a, VALUE b) {
   try {
-    mx::array lhs = array_from_ruby(a, std::nullopt);
-    mx::array rhs = array_from_ruby(b, std::nullopt);
+    auto [lhs, rhs] = binary_operands(a, b);
     return array_wrap(call_mx_array_without_gvl([&]() { return mx::multiply(lhs, rhs); }));
   } catch (const std::exception& error) {
     raise_std_exception(error);
@@ -2494,8 +2598,7 @@ static VALUE core_multiply(VALUE, VALUE a, VALUE b) {
 
 static VALUE core_divide(VALUE, VALUE a, VALUE b) {
   try {
-    mx::array lhs = array_from_ruby(a, std::nullopt);
-    mx::array rhs = array_from_ruby(b, std::nullopt);
+    auto [lhs, rhs] = binary_operands(a, b);
     return array_wrap(call_mx_array_without_gvl([&]() { return mx::divide(lhs, rhs); }));
   } catch (const std::exception& error) {
     raise_std_exception(error);
@@ -2505,7 +2608,8 @@ static VALUE core_divide(VALUE, VALUE a, VALUE b) {
 
 static VALUE core_power(VALUE, VALUE a, VALUE b) {
   try {
-    return array_wrap(mx::power(array_from_ruby(a, std::nullopt), array_from_ruby(b, std::nullopt)));
+    auto [lhs, rhs] = binary_operands(a, b);
+    return array_wrap(mx::power(lhs, rhs));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -2514,7 +2618,8 @@ static VALUE core_power(VALUE, VALUE a, VALUE b) {
 
 static VALUE core_remainder(VALUE, VALUE a, VALUE b) {
   try {
-    return array_wrap(mx::remainder(array_from_ruby(a, std::nullopt), array_from_ruby(b, std::nullopt)));
+    auto [lhs, rhs] = binary_operands(a, b);
+    return array_wrap(mx::remainder(lhs, rhs));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -2537,6 +2642,11 @@ static VALUE core_divmod(VALUE, VALUE a, VALUE b) {
   }
 }
 
+static mx::Shape slice_vector(VALUE value) {
+  auto values = int_vector_from_ruby(value);
+  return mx::Shape(values.begin(), values.end());
+}
+
 static VALUE core_slice(int argc, VALUE* argv, VALUE) {
   try {
     VALUE array;
@@ -2546,13 +2656,21 @@ static VALUE core_slice(int argc, VALUE* argv, VALUE) {
     rb_scan_args(argc, argv, "31", &array, &start, &stop, &strides);
 
     auto a = array_unwrap(array);
-    auto start_shape = shape_from_ruby(start);
-    auto stop_shape = shape_from_ruby(stop);
+    if (rb_obj_is_kind_of(start, cArray)) {
+      return array_wrap(
+          mx::slice(
+              a,
+              array_unwrap(start),
+              int_vector_from_ruby(stop),
+              shape_from_ruby(strides)));
+    }
+    auto start_shape = slice_vector(start);
+    auto stop_shape = slice_vector(stop);
 
     if (NIL_P(strides)) {
       return array_wrap(mx::slice(a, start_shape, stop_shape));
     }
-    auto stride_shape = shape_from_ruby(strides);
+    auto stride_shape = slice_vector(strides);
     return array_wrap(mx::slice(a, start_shape, stop_shape, stride_shape));
   } catch (const std::exception& error) {
     raise_std_exception(error);
@@ -2570,13 +2688,24 @@ static VALUE core_slice_update(int argc, VALUE* argv, VALUE) {
     rb_scan_args(argc, argv, "41", &src, &update, &start, &stop, &strides);
 
     auto src_a = array_unwrap(src);
-    auto update_a = array_unwrap(update);
-    auto start_shape = shape_from_ruby(start);
-    auto stop_shape = shape_from_ruby(stop);
+    auto update_a = array_from_ruby(update, src_a.dtype());
+    if (rb_obj_is_kind_of(start, cArray)) {
+      if (!NIL_P(strides))
+        rb_raise(
+            rb_eArgError, "dynamic slice_update takes start_indices and axes");
+      return array_wrap(
+          mx::slice_update(
+              src_a,
+              update_a,
+              array_unwrap(start),
+              int_vector_from_ruby(stop)));
+    }
+    auto start_shape = slice_vector(start);
+    auto stop_shape = slice_vector(stop);
     if (NIL_P(strides)) {
       return array_wrap(mx::slice_update(src_a, update_a, start_shape, stop_shape));
     }
-    auto stride_shape = shape_from_ruby(strides);
+    auto stride_shape = slice_vector(strides);
     return array_wrap(mx::slice_update(src_a, update_a, start_shape, stop_shape, stride_shape));
   } catch (const std::exception& error) {
     raise_std_exception(error);
@@ -2731,7 +2860,8 @@ static VALUE core_pad(int argc, VALUE* argv, VALUE) {
 
 static VALUE core_unflatten(VALUE, VALUE array, VALUE axis, VALUE shape) {
   try {
-    return array_wrap(mx::unflatten(array_unwrap(array), NUM2INT(axis), shape_from_ruby(shape)));
+    return array_wrap(mx::unflatten(
+        array_unwrap(array), NUM2INT(axis), shape_from_ruby(shape, true)));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -3412,8 +3542,8 @@ static VALUE core_conv_general(int argc, VALUE* argv, VALUE) {
 
 static VALUE core_quantized_matmul(int argc, VALUE* argv, VALUE) {
   try {
-    if (argc < 3 || argc > 8) {
-      rb_raise(rb_eArgError, "quantized_matmul expects 3 to 8 arguments");
+    if (argc != 10) {
+      rb_raise(rb_eArgError, "quantized_matmul expects 3 to 10 arguments");
     }
 
     const auto x = array_from_ruby(argv[0], std::nullopt);
@@ -3442,15 +3572,20 @@ static VALUE core_quantized_matmul(int argc, VALUE* argv, VALUE) {
       mode = StringValueCStr(argv[7]);
     }
 
-    return array_wrap(mx::quantized_matmul(
-        x,
-        w,
-        scales,
-        biases,
-        transpose,
-        group_size,
-        bits,
-        mode));
+    auto global_scale = optional_array_from_value(argv[8]);
+    auto stream = stream_or_device_from_value(argv[9]);
+    return array_wrap(
+        mx::quantized_matmul(
+            x,
+            w,
+            scales,
+            biases,
+            transpose,
+            group_size,
+            bits,
+            mode,
+            global_scale,
+            stream));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -3459,8 +3594,8 @@ static VALUE core_quantized_matmul(int argc, VALUE* argv, VALUE) {
 
 static VALUE core_quantize(int argc, VALUE* argv, VALUE) {
   try {
-    if (argc < 1 || argc > 4) {
-      rb_raise(rb_eArgError, "quantize expects 1 to 4 arguments");
+    if (argc != 6) {
+      rb_raise(rb_eArgError, "quantize expects 1 to 6 arguments");
     }
 
     const auto w = array_from_ruby(argv[0], std::nullopt);
@@ -3478,7 +3613,10 @@ static VALUE core_quantize(int argc, VALUE* argv, VALUE) {
       mode = StringValueCStr(argv[3]);
     }
 
-    return ruby_array_of_arrays(mx::quantize(w, group_size, bits, mode));
+    auto global_scale = optional_array_from_value(argv[4]);
+    auto stream = stream_or_device_from_value(argv[5]);
+    return ruby_array_of_arrays(
+        mx::quantize(w, group_size, bits, mode, global_scale, stream));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -3487,8 +3625,8 @@ static VALUE core_quantize(int argc, VALUE* argv, VALUE) {
 
 static VALUE core_dequantize(int argc, VALUE* argv, VALUE) {
   try {
-    if (argc < 2 || argc > 7) {
-      rb_raise(rb_eArgError, "dequantize expects 2 to 7 arguments");
+    if (argc != 9) {
+      rb_raise(rb_eArgError, "dequantize expects 2 to 9 arguments");
     }
 
     const auto w = array_from_ruby(argv[0], std::nullopt);
@@ -3515,7 +3653,19 @@ static VALUE core_dequantize(int argc, VALUE* argv, VALUE) {
       dtype = optional_dtype_from_value(argv[6]);
     }
 
-    return array_wrap(mx::dequantize(w, scales, biases, group_size, bits, mode, std::nullopt, dtype));
+    auto global_scale = optional_array_from_value(argv[7]);
+    auto stream = stream_or_device_from_value(argv[8]);
+    return array_wrap(
+        mx::dequantize(
+            w,
+            scales,
+            biases,
+            group_size,
+            bits,
+            mode,
+            global_scale,
+            dtype,
+            stream));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -3546,8 +3696,8 @@ static VALUE core_to_fp8(VALUE, VALUE x) {
 
 static VALUE core_qqmm(int argc, VALUE* argv, VALUE) {
   try {
-    if (argc < 2 || argc > 6) {
-      rb_raise(rb_eArgError, "qqmm expects 2 to 6 arguments");
+    if (argc != 9) {
+      rb_raise(rb_eArgError, "qqmm expects 2 to 9 arguments");
     }
 
     const auto x = array_from_ruby(argv[0], std::nullopt);
@@ -3570,7 +3720,19 @@ static VALUE core_qqmm(int argc, VALUE* argv, VALUE) {
       mode = StringValueCStr(argv[5]);
     }
 
-    return array_wrap(mx::qqmm(x, w, scales, group_size, bits, mode));
+    auto global_scale = optional_array_from_value(argv[6]);
+    auto stream = stream_or_device_from_value(argv[8]);
+    return array_wrap(
+        mx::qqmm(
+            x,
+            w,
+            scales,
+            group_size,
+            bits,
+            mode,
+            global_scale,
+            optional_array_from_value(argv[7]),
+            stream));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -3579,8 +3741,8 @@ static VALUE core_qqmm(int argc, VALUE* argv, VALUE) {
 
 static VALUE core_gather_qmm(int argc, VALUE* argv, VALUE) {
   try {
-    if (argc < 3 || argc > 11) {
-      rb_raise(rb_eArgError, "gather_qmm expects 3 to 11 arguments");
+    if (argc != 13) {
+      rb_raise(rb_eArgError, "gather_qmm expects 3 to 13 arguments");
     }
 
     const auto x = array_from_ruby(argv[0], std::nullopt);
@@ -3621,18 +3783,23 @@ static VALUE core_gather_qmm(int argc, VALUE* argv, VALUE) {
       sorted_indices = RTEST(argv[10]);
     }
 
-    return array_wrap(mx::gather_qmm(
-        x,
-        w,
-        scales,
-        biases,
-        lhs_indices,
-        rhs_indices,
-        transpose,
-        group_size,
-        bits,
-        mode,
-        sorted_indices));
+    auto global_scale = optional_array_from_value(argv[11]);
+    auto stream = stream_or_device_from_value(argv[12]);
+    return array_wrap(
+        mx::gather_qmm(
+            x,
+            w,
+            scales,
+            biases,
+            lhs_indices,
+            rhs_indices,
+            transpose,
+            group_size,
+            bits,
+            mode,
+            global_scale,
+            sorted_indices,
+            stream));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -3676,7 +3843,8 @@ static VALUE core_save(VALUE, VALUE file, VALUE array) {
     };
 
     CoreSavePayload payload{&file_v, &array_v, nullptr};
-    rb_thread_call_without_gvl(core_save_without_gvl, &payload, RUBY_UBF_IO, nullptr);
+    // Saving a lazy array can invoke the CPU compiler, just like core_eval.
+    rb_thread_call_without_gvl(core_save_without_gvl, &payload, nullptr, nullptr);
     rethrow_captured_exception(payload.error);
     return Qnil;
   } catch (const std::exception& error) {
@@ -3728,9 +3896,6 @@ static VALUE core_load(int argc, VALUE* argv, VALUE) {
       rb_thread_call_without_gvl(core_load_npy_without_gvl, &payload, RUBY_UBF_IO, nullptr);
       rethrow_captured_exception(payload.error);
       return array_wrap(payload.output);
-    }
-    if (format_v == "npz") {
-      rb_raise(rb_eNotImpError, "npz load is not yet supported in the Ruby binding");
     }
     if (format_v == "safetensors") {
       auto [arrays, metadata] = mx::load_safetensors(file_v);
@@ -3797,18 +3962,6 @@ static VALUE core_save_gguf(int argc, VALUE* argv, VALUE) {
     raise_std_exception(error);
     return Qnil;
   }
-}
-
-static VALUE core_savez(int, VALUE*, VALUE) {
-  rb_raise(rb_eNotImpError, "savez is not yet supported in the Ruby binding");
-  return Qnil;
-}
-
-static VALUE core_savez_compressed(int, VALUE*, VALUE) {
-  rb_raise(
-      rb_eNotImpError,
-      "savez_compressed is not yet supported in the Ruby binding");
-  return Qnil;
 }
 
 static VALUE core_inner(VALUE, VALUE a, VALUE b) {
@@ -3923,12 +4076,19 @@ static VALUE core_diagonal(int argc, VALUE* argv, VALUE) {
     VALUE offset;
     VALUE axis1;
     VALUE axis2;
-    rb_scan_args(argc, argv, "13", &array, &offset, &axis1, &axis2);
+    VALUE stream;
+    rb_scan_args(argc, argv, "14", &array, &offset, &axis1, &axis2, &stream);
 
     const int offset_v = NIL_P(offset) ? 0 : NUM2INT(offset);
     const int axis1_v = NIL_P(axis1) ? 0 : NUM2INT(axis1);
     const int axis2_v = NIL_P(axis2) ? 1 : NUM2INT(axis2);
-    return array_wrap(mx::diagonal(array_unwrap(array), offset_v, axis1_v, axis2_v));
+    return array_wrap(
+        mx::diagonal(
+            array_unwrap(array),
+            offset_v,
+            axis1_v,
+            axis2_v,
+            stream_or_device_from_value(stream)));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -3954,17 +4114,19 @@ static VALUE core_trace(int argc, VALUE* argv, VALUE) {
     VALUE offset;
     VALUE axis1;
     VALUE axis2;
-    rb_scan_args(argc, argv, "13", &array, &offset, &axis1, &axis2);
+    VALUE stream, dtype;
+    rb_scan_args(
+        argc, argv, "15", &array, &offset, &axis1, &axis2, &dtype, &stream);
     auto a = array_unwrap(array);
-
-    if (NIL_P(offset) && NIL_P(axis1) && NIL_P(axis2)) {
-      return array_wrap(mx::trace(a));
-    }
 
     const int offset_v = NIL_P(offset) ? 0 : NUM2INT(offset);
     const int axis1_v = NIL_P(axis1) ? 0 : NUM2INT(axis1);
     const int axis2_v = NIL_P(axis2) ? 1 : NUM2INT(axis2);
-    return array_wrap(mx::trace(a, offset_v, axis1_v, axis2_v));
+    auto s = stream_or_device_from_value(stream);
+    auto dt = optional_dtype_from_value(dtype);
+    return array_wrap(
+        dt ? mx::trace(a, offset_v, axis1_v, axis2_v, *dt, s)
+           : mx::trace(a, offset_v, axis1_v, axis2_v, s));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -3992,7 +4154,8 @@ static VALUE core_broadcast_arrays(VALUE, VALUE arrays) {
 
 static VALUE core_reshape(VALUE, VALUE array, VALUE shape) {
   try {
-    return array_wrap(mx::reshape(array_unwrap(array), shape_from_ruby(shape)));
+    return array_wrap(
+        mx::reshape(array_unwrap(array), shape_from_ruby(shape, true)));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -4122,12 +4285,30 @@ static VALUE core_sum(int argc, VALUE* argv, VALUE) {
   try {
     VALUE array;
     VALUE axis;
-    rb_scan_args(argc, argv, "11", &array, &axis);
+    VALUE keepdims;
+    VALUE stream;
+    rb_scan_args(argc, argv, "13", &array, &axis, &keepdims, &stream);
+    const bool keepdims_v = NIL_P(keepdims) ? false : RTEST(keepdims);
+
     auto a = array_unwrap(array);
     if (NIL_P(axis)) {
-      return array_wrap(mx::sum(a));
+      return array_wrap(
+          mx::sum(a, keepdims_v, stream_or_device_from_value(stream)));
     }
-    return array_wrap(mx::sum(a, NUM2INT(axis), false));
+    if (RB_INTEGER_TYPE_P(axis)) {
+      return array_wrap(
+          mx::sum(
+              a,
+              NUM2INT(axis),
+              keepdims_v,
+              stream_or_device_from_value(stream)));
+    }
+    return array_wrap(
+        mx::sum(
+            a,
+            int_vector_from_ruby(axis),
+            keepdims_v,
+            stream_or_device_from_value(stream)));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -4138,12 +4319,17 @@ static VALUE core_mean(int argc, VALUE* argv, VALUE) {
   try {
     VALUE array;
     VALUE axis;
-    rb_scan_args(argc, argv, "11", &array, &axis);
+    VALUE keepdims;
+    VALUE stream;
+    rb_scan_args(argc, argv, "13", &array, &axis, &keepdims, &stream);
     auto a = array_unwrap(array);
-    if (NIL_P(axis)) {
-      return array_wrap(mx::mean(a));
-    }
-    return array_wrap(mx::mean(a, NUM2INT(axis), false));
+    auto axes = optional_axis_vector_from_value(axis);
+    auto s = stream_or_device_from_value(stream);
+    return array_wrap(
+        axes ? mx::mean(a, *axes, RTEST(keepdims), s)
+             : mx::mean(a, RTEST(keepdims), s));
+  } catch (const std::invalid_argument& error) {
+    rb_raise(rb_eArgError, "%s", error.what());
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -4155,17 +4341,29 @@ static VALUE core_all(int argc, VALUE* argv, VALUE) {
     VALUE array;
     VALUE axis;
     VALUE keepdims;
-    rb_scan_args(argc, argv, "12", &array, &axis, &keepdims);
+    VALUE stream;
+    rb_scan_args(argc, argv, "13", &array, &axis, &keepdims, &stream);
     const bool keepdims_v = NIL_P(keepdims) ? false : RTEST(keepdims);
 
     auto a = array_unwrap(array);
     if (NIL_P(axis)) {
-      return array_wrap(mx::all(a, keepdims_v));
+      return array_wrap(
+          mx::all(a, keepdims_v, stream_or_device_from_value(stream)));
     }
     if (RB_INTEGER_TYPE_P(axis)) {
-      return array_wrap(mx::all(a, NUM2INT(axis), keepdims_v));
+      return array_wrap(
+          mx::all(
+              a,
+              NUM2INT(axis),
+              keepdims_v,
+              stream_or_device_from_value(stream)));
     }
-    return array_wrap(mx::all(a, int_vector_from_ruby(axis), keepdims_v));
+    return array_wrap(
+        mx::all(
+            a,
+            int_vector_from_ruby(axis),
+            keepdims_v,
+            stream_or_device_from_value(stream)));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -4177,17 +4375,29 @@ static VALUE core_any(int argc, VALUE* argv, VALUE) {
     VALUE array;
     VALUE axis;
     VALUE keepdims;
-    rb_scan_args(argc, argv, "12", &array, &axis, &keepdims);
+    VALUE stream;
+    rb_scan_args(argc, argv, "13", &array, &axis, &keepdims, &stream);
     const bool keepdims_v = NIL_P(keepdims) ? false : RTEST(keepdims);
 
     auto a = array_unwrap(array);
     if (NIL_P(axis)) {
-      return array_wrap(mx::any(a, keepdims_v));
+      return array_wrap(
+          mx::any(a, keepdims_v, stream_or_device_from_value(stream)));
     }
     if (RB_INTEGER_TYPE_P(axis)) {
-      return array_wrap(mx::any(a, NUM2INT(axis), keepdims_v));
+      return array_wrap(
+          mx::any(
+              a,
+              NUM2INT(axis),
+              keepdims_v,
+              stream_or_device_from_value(stream)));
     }
-    return array_wrap(mx::any(a, int_vector_from_ruby(axis), keepdims_v));
+    return array_wrap(
+        mx::any(
+            a,
+            int_vector_from_ruby(axis),
+            keepdims_v,
+            stream_or_device_from_value(stream)));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -4199,17 +4409,29 @@ static VALUE core_softmax(int argc, VALUE* argv, VALUE) {
     VALUE array;
     VALUE axis;
     VALUE precise;
-    rb_scan_args(argc, argv, "12", &array, &axis, &precise);
+    VALUE stream;
+    rb_scan_args(argc, argv, "13", &array, &axis, &precise, &stream);
     const bool precise_v = NIL_P(precise) ? false : RTEST(precise);
     auto a = array_unwrap(array);
 
     if (NIL_P(axis)) {
-      return array_wrap(mx::softmax(a, precise_v));
+      return array_wrap(
+          mx::softmax(a, precise_v, stream_or_device_from_value(stream)));
     }
     if (RB_INTEGER_TYPE_P(axis)) {
-      return array_wrap(mx::softmax(a, NUM2INT(axis), precise_v));
+      return array_wrap(
+          mx::softmax(
+              a,
+              NUM2INT(axis),
+              precise_v,
+              stream_or_device_from_value(stream)));
     }
-    return array_wrap(mx::softmax(a, int_vector_from_ruby(axis), precise_v));
+    return array_wrap(
+        mx::softmax(
+            a,
+            int_vector_from_ruby(axis),
+            precise_v,
+            stream_or_device_from_value(stream)));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -4312,17 +4534,29 @@ static VALUE core_max(int argc, VALUE* argv, VALUE) {
     VALUE array;
     VALUE axis;
     VALUE keepdims;
-    rb_scan_args(argc, argv, "12", &array, &axis, &keepdims);
+    VALUE stream;
+    rb_scan_args(argc, argv, "13", &array, &axis, &keepdims, &stream);
     const bool keepdims_v = NIL_P(keepdims) ? false : RTEST(keepdims);
 
     auto a = array_unwrap(array);
     if (NIL_P(axis)) {
-      return array_wrap(mx::max(a, keepdims_v));
+      return array_wrap(
+          mx::max(a, keepdims_v, stream_or_device_from_value(stream)));
     }
     if (RB_INTEGER_TYPE_P(axis)) {
-      return array_wrap(mx::max(a, NUM2INT(axis), keepdims_v));
+      return array_wrap(
+          mx::max(
+              a,
+              NUM2INT(axis),
+              keepdims_v,
+              stream_or_device_from_value(stream)));
     }
-    return array_wrap(mx::max(a, int_vector_from_ruby(axis), keepdims_v));
+    return array_wrap(
+        mx::max(
+            a,
+            int_vector_from_ruby(axis),
+            keepdims_v,
+            stream_or_device_from_value(stream)));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -4334,17 +4568,29 @@ static VALUE core_min(int argc, VALUE* argv, VALUE) {
     VALUE array;
     VALUE axis;
     VALUE keepdims;
-    rb_scan_args(argc, argv, "12", &array, &axis, &keepdims);
+    VALUE stream;
+    rb_scan_args(argc, argv, "13", &array, &axis, &keepdims, &stream);
     const bool keepdims_v = NIL_P(keepdims) ? false : RTEST(keepdims);
 
     auto a = array_unwrap(array);
     if (NIL_P(axis)) {
-      return array_wrap(mx::min(a, keepdims_v));
+      return array_wrap(
+          mx::min(a, keepdims_v, stream_or_device_from_value(stream)));
     }
     if (RB_INTEGER_TYPE_P(axis)) {
-      return array_wrap(mx::min(a, NUM2INT(axis), keepdims_v));
+      return array_wrap(
+          mx::min(
+              a,
+              NUM2INT(axis),
+              keepdims_v,
+              stream_or_device_from_value(stream)));
     }
-    return array_wrap(mx::min(a, int_vector_from_ruby(axis), keepdims_v));
+    return array_wrap(
+        mx::min(
+            a,
+            int_vector_from_ruby(axis),
+            keepdims_v,
+            stream_or_device_from_value(stream)));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -4356,17 +4602,21 @@ static VALUE core_argmax(int argc, VALUE* argv, VALUE) {
     VALUE array;
     VALUE axis;
     VALUE keepdims;
-    rb_scan_args(argc, argv, "12", &array, &axis, &keepdims);
+    VALUE stream;
+    rb_scan_args(argc, argv, "13", &array, &axis, &keepdims, &stream);
     const bool keepdims_v = NIL_P(keepdims) ? false : RTEST(keepdims);
 
     auto a = array_unwrap(array);
     if (NIL_P(axis)) {
-      return array_wrap(mx::argmax(a, keepdims_v));
+      return array_wrap(
+          mx::argmax(a, keepdims_v, stream_or_device_from_value(stream)));
     }
     if (!RB_INTEGER_TYPE_P(axis)) {
       rb_raise(rb_eTypeError, "axis must be an integer for argmax");
     }
-    return array_wrap(mx::argmax(a, NUM2INT(axis), keepdims_v));
+    return array_wrap(
+        mx::argmax(
+            a, NUM2INT(axis), keepdims_v, stream_or_device_from_value(stream)));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -4378,17 +4628,21 @@ static VALUE core_argmin(int argc, VALUE* argv, VALUE) {
     VALUE array;
     VALUE axis;
     VALUE keepdims;
-    rb_scan_args(argc, argv, "12", &array, &axis, &keepdims);
+    VALUE stream;
+    rb_scan_args(argc, argv, "13", &array, &axis, &keepdims, &stream);
     const bool keepdims_v = NIL_P(keepdims) ? false : RTEST(keepdims);
 
     auto a = array_unwrap(array);
     if (NIL_P(axis)) {
-      return array_wrap(mx::argmin(a, keepdims_v));
+      return array_wrap(
+          mx::argmin(a, keepdims_v, stream_or_device_from_value(stream)));
     }
     if (!RB_INTEGER_TYPE_P(axis)) {
       rb_raise(rb_eTypeError, "axis must be an integer for argmin");
     }
-    return array_wrap(mx::argmin(a, NUM2INT(axis), keepdims_v));
+    return array_wrap(
+        mx::argmin(
+            a, NUM2INT(axis), keepdims_v, stream_or_device_from_value(stream)));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -4400,17 +4654,29 @@ static VALUE core_prod(int argc, VALUE* argv, VALUE) {
     VALUE array;
     VALUE axis;
     VALUE keepdims;
-    rb_scan_args(argc, argv, "12", &array, &axis, &keepdims);
+    VALUE stream;
+    rb_scan_args(argc, argv, "13", &array, &axis, &keepdims, &stream);
     const bool keepdims_v = NIL_P(keepdims) ? false : RTEST(keepdims);
 
     auto a = array_unwrap(array);
     if (NIL_P(axis)) {
-      return array_wrap(mx::prod(a, keepdims_v));
+      return array_wrap(
+          mx::prod(a, keepdims_v, stream_or_device_from_value(stream)));
     }
     if (RB_INTEGER_TYPE_P(axis)) {
-      return array_wrap(mx::prod(a, NUM2INT(axis), keepdims_v));
+      return array_wrap(
+          mx::prod(
+              a,
+              NUM2INT(axis),
+              keepdims_v,
+              stream_or_device_from_value(stream)));
     }
-    return array_wrap(mx::prod(a, int_vector_from_ruby(axis), keepdims_v));
+    return array_wrap(
+        mx::prod(
+            a,
+            int_vector_from_ruby(axis),
+            keepdims_v,
+            stream_or_device_from_value(stream)));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -4423,17 +4689,34 @@ static VALUE core_cumsum(int argc, VALUE* argv, VALUE) {
     VALUE axis;
     VALUE reverse;
     VALUE inclusive;
-    rb_scan_args(argc, argv, "13", &array, &axis, &reverse, &inclusive);
+    VALUE dtype, stream;
+    rb_scan_args(
+        argc, argv, "15", &array, &axis, &reverse, &inclusive, &dtype, &stream);
 
     const bool reverse_v = NIL_P(reverse) ? false : RTEST(reverse);
     const bool inclusive_v = NIL_P(inclusive) ? true : RTEST(inclusive);
     auto a = array_unwrap(array);
 
     if (NIL_P(axis)) {
-      auto flat = mx::reshape(a, mx::Shape{-1});
-      return array_wrap(mx::cumsum(flat, 0, reverse_v, inclusive_v));
+      auto flat =
+          mx::reshape(a, mx::Shape{-1}, stream_or_device_from_value(stream));
+      return array_wrap(
+          mx::cumsum(
+              flat,
+              0,
+              reverse_v,
+              inclusive_v,
+              optional_dtype_from_value(dtype),
+              stream_or_device_from_value(stream)));
     }
-    return array_wrap(mx::cumsum(a, NUM2INT(axis), reverse_v, inclusive_v));
+    return array_wrap(
+        mx::cumsum(
+            a,
+            NUM2INT(axis),
+            reverse_v,
+            inclusive_v,
+            optional_dtype_from_value(dtype),
+            stream_or_device_from_value(stream)));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -4446,17 +4729,34 @@ static VALUE core_cumprod(int argc, VALUE* argv, VALUE) {
     VALUE axis;
     VALUE reverse;
     VALUE inclusive;
-    rb_scan_args(argc, argv, "13", &array, &axis, &reverse, &inclusive);
+    VALUE dtype, stream;
+    rb_scan_args(
+        argc, argv, "15", &array, &axis, &reverse, &inclusive, &dtype, &stream);
 
     const bool reverse_v = NIL_P(reverse) ? false : RTEST(reverse);
     const bool inclusive_v = NIL_P(inclusive) ? true : RTEST(inclusive);
     auto a = array_unwrap(array);
 
     if (NIL_P(axis)) {
-      auto flat = mx::reshape(a, mx::Shape{-1});
-      return array_wrap(mx::cumprod(flat, 0, reverse_v, inclusive_v));
+      auto flat =
+          mx::reshape(a, mx::Shape{-1}, stream_or_device_from_value(stream));
+      return array_wrap(
+          mx::cumprod(
+              flat,
+              0,
+              reverse_v,
+              inclusive_v,
+              optional_dtype_from_value(dtype),
+              stream_or_device_from_value(stream)));
     }
-    return array_wrap(mx::cumprod(a, NUM2INT(axis), reverse_v, inclusive_v));
+    return array_wrap(
+        mx::cumprod(
+            a,
+            NUM2INT(axis),
+            reverse_v,
+            inclusive_v,
+            optional_dtype_from_value(dtype),
+            stream_or_device_from_value(stream)));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -4515,19 +4815,33 @@ static VALUE core_var(int argc, VALUE* argv, VALUE) {
     VALUE axis;
     VALUE keepdims;
     VALUE ddof;
-    rb_scan_args(argc, argv, "13", &array, &axis, &keepdims, &ddof);
+    VALUE stream;
+    rb_scan_args(argc, argv, "14", &array, &axis, &keepdims, &ddof, &stream);
 
     const bool keepdims_v = NIL_P(keepdims) ? false : RTEST(keepdims);
     const int ddof_v = NIL_P(ddof) ? 0 : NUM2INT(ddof);
     auto a = array_unwrap(array);
 
     if (NIL_P(axis)) {
-      return array_wrap(mx::var(a, keepdims_v, ddof_v));
+      return array_wrap(
+          mx::var(a, keepdims_v, ddof_v, stream_or_device_from_value(stream)));
     }
     if (RB_INTEGER_TYPE_P(axis)) {
-      return array_wrap(mx::var(a, NUM2INT(axis), keepdims_v, ddof_v));
+      return array_wrap(
+          mx::var(
+              a,
+              NUM2INT(axis),
+              keepdims_v,
+              ddof_v,
+              stream_or_device_from_value(stream)));
     }
-    return array_wrap(mx::var(a, int_vector_from_ruby(axis), keepdims_v, ddof_v));
+    return array_wrap(
+        mx::var(
+            a,
+            int_vector_from_ruby(axis),
+            keepdims_v,
+            ddof_v,
+            stream_or_device_from_value(stream)));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -4540,19 +4854,33 @@ static VALUE core_std(int argc, VALUE* argv, VALUE) {
     VALUE axis;
     VALUE keepdims;
     VALUE ddof;
-    rb_scan_args(argc, argv, "13", &array, &axis, &keepdims, &ddof);
+    VALUE stream;
+    rb_scan_args(argc, argv, "14", &array, &axis, &keepdims, &ddof, &stream);
 
     const bool keepdims_v = NIL_P(keepdims) ? false : RTEST(keepdims);
     const int ddof_v = NIL_P(ddof) ? 0 : NUM2INT(ddof);
     auto a = array_unwrap(array);
 
     if (NIL_P(axis)) {
-      return array_wrap(mx::std(a, keepdims_v, ddof_v));
+      return array_wrap(
+          mx::std(a, keepdims_v, ddof_v, stream_or_device_from_value(stream)));
     }
     if (RB_INTEGER_TYPE_P(axis)) {
-      return array_wrap(mx::std(a, NUM2INT(axis), keepdims_v, ddof_v));
+      return array_wrap(
+          mx::std(
+              a,
+              NUM2INT(axis),
+              keepdims_v,
+              ddof_v,
+              stream_or_device_from_value(stream)));
     }
-    return array_wrap(mx::std(a, int_vector_from_ruby(axis), keepdims_v, ddof_v));
+    return array_wrap(
+        mx::std(
+            a,
+            int_vector_from_ruby(axis),
+            keepdims_v,
+            ddof_v,
+            stream_or_device_from_value(stream)));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -4693,8 +5021,8 @@ static VALUE core_normal(int argc, VALUE* argv, VALUE) {
 
     const auto target_shape = shape_from_ruby(shape);
     const auto target_dtype = optional_dtype_from_value(dtype).value_or(mx::float32);
-    const float loc_v = NIL_P(loc) ? 0.0f : static_cast<float>(NUM2DBL(loc));
-    const float scale_v = NIL_P(scale) ? 1.0f : static_cast<float>(NUM2DBL(scale));
+    auto loc_v = optional_array_from_value(loc);
+    auto scale_v = optional_array_from_value(scale);
     const auto key_v = optional_array_from_value(key);
     return array_wrap(mx::random::normal(target_shape, target_dtype, loc_v, scale_v, key_v));
   } catch (const std::exception& error) {
@@ -4874,272 +5202,27 @@ static VALUE core_multivariate_normal(int argc, VALUE* argv, VALUE) {
   }
 }
 
-static VALUE core_fft(int argc, VALUE* argv, VALUE) {
-  try {
-    VALUE a;
-    VALUE n;
-    VALUE axis;
-    VALUE stream;
-    rb_scan_args(argc, argv, "13", &a, &n, &axis, &stream);
-    const int axis_v = NIL_P(axis) ? -1 : NUM2INT(axis);
-    auto a_v = array_from_ruby(a, std::nullopt);
-    auto stream_v = stream_or_device_from_value(stream);
-    if (NIL_P(n)) {
-      return array_wrap(mxfft::fft(a_v, axis_v, stream_v));
-    }
-    return array_wrap(mxfft::fft(a_v, NUM2INT(n), axis_v, stream_v));
-  } catch (const std::exception& error) {
-    raise_std_exception(error);
-    return Qnil;
-  }
+static mxfft::FFTNorm fft_norm(VALUE value) {
+  const auto name = string_from_ruby(value);
+  if (name == "backward")
+    return mxfft::FFTNorm::Backward;
+  if (name == "ortho")
+    return mxfft::FFTNorm::Ortho;
+  if (name == "forward")
+    return mxfft::FFTNorm::Forward;
+  rb_raise(rb_eArgError, "norm must be backward, ortho or forward");
 }
 
-static VALUE core_ifft(int argc, VALUE* argv, VALUE) {
-  try {
-    VALUE a;
-    VALUE n;
-    VALUE axis;
-    VALUE stream;
-    rb_scan_args(argc, argv, "13", &a, &n, &axis, &stream);
-    const int axis_v = NIL_P(axis) ? -1 : NUM2INT(axis);
-    auto a_v = array_from_ruby(a, std::nullopt);
-    auto stream_v = stream_or_device_from_value(stream);
-    if (NIL_P(n)) {
-      return array_wrap(mxfft::ifft(a_v, axis_v, stream_v));
-    }
-    return array_wrap(mxfft::ifft(a_v, NUM2INT(n), axis_v, stream_v));
-  } catch (const std::exception& error) {
-    raise_std_exception(error);
-    return Qnil;
-  }
+static std::optional<int> optional_int(VALUE value) {
+  if (NIL_P(value))
+    return std::nullopt;
+  return NUM2INT(value);
 }
 
-static VALUE core_fft2(int argc, VALUE* argv, VALUE) {
-  try {
-    VALUE a;
-    VALUE n;
-    VALUE axes;
-    VALUE stream;
-    rb_scan_args(argc, argv, "13", &a, &n, &axes, &stream);
-    auto a_v = array_from_ruby(a, std::nullopt);
-    auto stream_v = stream_or_device_from_value(stream);
-    auto axes_v = NIL_P(axes) ? std::vector<int>{-2, -1} : int_vector_from_ruby(axes);
-    if (NIL_P(n)) {
-      return array_wrap(mxfft::fftn(a_v, axes_v, stream_v));
-    }
-    return array_wrap(mxfft::fftn(a_v, shape_from_ruby(n), axes_v, stream_v));
-  } catch (const std::exception& error) {
-    raise_std_exception(error);
-    return Qnil;
-  }
-}
-
-static VALUE core_ifft2(int argc, VALUE* argv, VALUE) {
-  try {
-    VALUE a;
-    VALUE n;
-    VALUE axes;
-    VALUE stream;
-    rb_scan_args(argc, argv, "13", &a, &n, &axes, &stream);
-    auto a_v = array_from_ruby(a, std::nullopt);
-    auto stream_v = stream_or_device_from_value(stream);
-    auto axes_v = NIL_P(axes) ? std::vector<int>{-2, -1} : int_vector_from_ruby(axes);
-    if (NIL_P(n)) {
-      return array_wrap(mxfft::ifftn(a_v, axes_v, stream_v));
-    }
-    return array_wrap(mxfft::ifftn(a_v, shape_from_ruby(n), axes_v, stream_v));
-  } catch (const std::exception& error) {
-    raise_std_exception(error);
-    return Qnil;
-  }
-}
-
-static VALUE core_fftn(int argc, VALUE* argv, VALUE) {
-  try {
-    VALUE a;
-    VALUE n;
-    VALUE axes;
-    VALUE stream;
-    rb_scan_args(argc, argv, "13", &a, &n, &axes, &stream);
-    auto a_v = array_from_ruby(a, std::nullopt);
-    auto stream_v = stream_or_device_from_value(stream);
-    if (NIL_P(n) && NIL_P(axes)) {
-      return array_wrap(mxfft::fftn(a_v, stream_v));
-    }
-    if (NIL_P(n) && !NIL_P(axes)) {
-      return array_wrap(mxfft::fftn(a_v, int_vector_from_ruby(axes), stream_v));
-    }
-    if (!NIL_P(n) && !NIL_P(axes)) {
-      return array_wrap(
-          mxfft::fftn(a_v, shape_from_ruby(n), int_vector_from_ruby(axes), stream_v));
-    }
-    rb_raise(rb_eArgError, "fftn requires axes when n is provided");
-    return Qnil;
-  } catch (const std::exception& error) {
-    raise_std_exception(error);
-    return Qnil;
-  }
-}
-
-static VALUE core_ifftn(int argc, VALUE* argv, VALUE) {
-  try {
-    VALUE a;
-    VALUE n;
-    VALUE axes;
-    VALUE stream;
-    rb_scan_args(argc, argv, "13", &a, &n, &axes, &stream);
-    auto a_v = array_from_ruby(a, std::nullopt);
-    auto stream_v = stream_or_device_from_value(stream);
-    if (NIL_P(n) && NIL_P(axes)) {
-      return array_wrap(mxfft::ifftn(a_v, stream_v));
-    }
-    if (NIL_P(n) && !NIL_P(axes)) {
-      return array_wrap(mxfft::ifftn(a_v, int_vector_from_ruby(axes), stream_v));
-    }
-    if (!NIL_P(n) && !NIL_P(axes)) {
-      return array_wrap(
-          mxfft::ifftn(a_v, shape_from_ruby(n), int_vector_from_ruby(axes), stream_v));
-    }
-    rb_raise(rb_eArgError, "ifftn requires axes when n is provided");
-    return Qnil;
-  } catch (const std::exception& error) {
-    raise_std_exception(error);
-    return Qnil;
-  }
-}
-
-static VALUE core_rfft(int argc, VALUE* argv, VALUE) {
-  try {
-    VALUE a;
-    VALUE n;
-    VALUE axis;
-    VALUE stream;
-    rb_scan_args(argc, argv, "13", &a, &n, &axis, &stream);
-    const int axis_v = NIL_P(axis) ? -1 : NUM2INT(axis);
-    auto a_v = array_from_ruby(a, std::nullopt);
-    auto stream_v = stream_or_device_from_value(stream);
-    if (NIL_P(n)) {
-      return array_wrap(mxfft::rfft(a_v, axis_v, stream_v));
-    }
-    return array_wrap(mxfft::rfft(a_v, NUM2INT(n), axis_v, stream_v));
-  } catch (const std::exception& error) {
-    raise_std_exception(error);
-    return Qnil;
-  }
-}
-
-static VALUE core_irfft(int argc, VALUE* argv, VALUE) {
-  try {
-    VALUE a;
-    VALUE n;
-    VALUE axis;
-    VALUE stream;
-    rb_scan_args(argc, argv, "13", &a, &n, &axis, &stream);
-    const int axis_v = NIL_P(axis) ? -1 : NUM2INT(axis);
-    auto a_v = array_from_ruby(a, std::nullopt);
-    auto stream_v = stream_or_device_from_value(stream);
-    if (NIL_P(n)) {
-      return array_wrap(mxfft::irfft(a_v, axis_v, stream_v));
-    }
-    return array_wrap(mxfft::irfft(a_v, NUM2INT(n), axis_v, stream_v));
-  } catch (const std::exception& error) {
-    raise_std_exception(error);
-    return Qnil;
-  }
-}
-
-static VALUE core_rfft2(int argc, VALUE* argv, VALUE) {
-  try {
-    VALUE a;
-    VALUE n;
-    VALUE axes;
-    VALUE stream;
-    rb_scan_args(argc, argv, "13", &a, &n, &axes, &stream);
-    auto a_v = array_from_ruby(a, std::nullopt);
-    auto stream_v = stream_or_device_from_value(stream);
-    auto axes_v = NIL_P(axes) ? std::vector<int>{-2, -1} : int_vector_from_ruby(axes);
-    if (NIL_P(n)) {
-      return array_wrap(mxfft::rfftn(a_v, axes_v, stream_v));
-    }
-    return array_wrap(mxfft::rfftn(a_v, shape_from_ruby(n), axes_v, stream_v));
-  } catch (const std::exception& error) {
-    raise_std_exception(error);
-    return Qnil;
-  }
-}
-
-static VALUE core_irfft2(int argc, VALUE* argv, VALUE) {
-  try {
-    VALUE a;
-    VALUE n;
-    VALUE axes;
-    VALUE stream;
-    rb_scan_args(argc, argv, "13", &a, &n, &axes, &stream);
-    auto a_v = array_from_ruby(a, std::nullopt);
-    auto stream_v = stream_or_device_from_value(stream);
-    auto axes_v = NIL_P(axes) ? std::vector<int>{-2, -1} : int_vector_from_ruby(axes);
-    if (NIL_P(n)) {
-      return array_wrap(mxfft::irfftn(a_v, axes_v, stream_v));
-    }
-    return array_wrap(mxfft::irfftn(a_v, shape_from_ruby(n), axes_v, stream_v));
-  } catch (const std::exception& error) {
-    raise_std_exception(error);
-    return Qnil;
-  }
-}
-
-static VALUE core_rfftn(int argc, VALUE* argv, VALUE) {
-  try {
-    VALUE a;
-    VALUE n;
-    VALUE axes;
-    VALUE stream;
-    rb_scan_args(argc, argv, "13", &a, &n, &axes, &stream);
-    auto a_v = array_from_ruby(a, std::nullopt);
-    auto stream_v = stream_or_device_from_value(stream);
-    if (NIL_P(n) && NIL_P(axes)) {
-      return array_wrap(mxfft::rfftn(a_v, stream_v));
-    }
-    if (NIL_P(n) && !NIL_P(axes)) {
-      return array_wrap(mxfft::rfftn(a_v, int_vector_from_ruby(axes), stream_v));
-    }
-    if (!NIL_P(n) && !NIL_P(axes)) {
-      return array_wrap(
-          mxfft::rfftn(a_v, shape_from_ruby(n), int_vector_from_ruby(axes), stream_v));
-    }
-    rb_raise(rb_eArgError, "rfftn requires axes when n is provided");
-    return Qnil;
-  } catch (const std::exception& error) {
-    raise_std_exception(error);
-    return Qnil;
-  }
-}
-
-static VALUE core_irfftn(int argc, VALUE* argv, VALUE) {
-  try {
-    VALUE a;
-    VALUE n;
-    VALUE axes;
-    VALUE stream;
-    rb_scan_args(argc, argv, "13", &a, &n, &axes, &stream);
-    auto a_v = array_from_ruby(a, std::nullopt);
-    auto stream_v = stream_or_device_from_value(stream);
-    if (NIL_P(n) && NIL_P(axes)) {
-      return array_wrap(mxfft::irfftn(a_v, stream_v));
-    }
-    if (NIL_P(n) && !NIL_P(axes)) {
-      return array_wrap(mxfft::irfftn(a_v, int_vector_from_ruby(axes), stream_v));
-    }
-    if (!NIL_P(n) && !NIL_P(axes)) {
-      return array_wrap(
-          mxfft::irfftn(a_v, shape_from_ruby(n), int_vector_from_ruby(axes), stream_v));
-    }
-    rb_raise(rb_eArgError, "irfftn requires axes when n is provided");
-    return Qnil;
-  } catch (const std::exception& error) {
-    raise_std_exception(error);
-    return Qnil;
-  }
+static std::optional<bool> optional_bool(VALUE value) {
+  if (NIL_P(value))
+    return std::nullopt;
+  return RTEST(value);
 }
 
 static VALUE core_fftshift(int argc, VALUE* argv, VALUE) {
@@ -5153,7 +5236,9 @@ static VALUE core_fftshift(int argc, VALUE* argv, VALUE) {
     if (NIL_P(axes)) {
       return array_wrap(mxfft::fftshift(a_v, stream_v));
     }
-    return array_wrap(mxfft::fftshift(a_v, int_vector_from_ruby(axes), stream_v));
+    return array_wrap(
+        mxfft::fftshift(
+            a_v, int_vector_from_ruby_or_scalar(axes, {}, "axes"), stream_v));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -5171,7 +5256,9 @@ static VALUE core_ifftshift(int argc, VALUE* argv, VALUE) {
     if (NIL_P(axes)) {
       return array_wrap(mxfft::ifftshift(a_v, stream_v));
     }
-    return array_wrap(mxfft::ifftshift(a_v, int_vector_from_ruby(axes), stream_v));
+    return array_wrap(
+        mxfft::ifftshift(
+            a_v, int_vector_from_ruby_or_scalar(axes, {}, "axes"), stream_v));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -5197,13 +5284,16 @@ static VALUE core_norm(int argc, VALUE* argv, VALUE) {
     }
     if (SYMBOL_P(ord) || RB_TYPE_P(ord, T_STRING)) {
       return array_wrap(
-          mxlinalg::norm(a_v, string_from_ruby(ord), axis_v, keepdims_v, stream_v));
+          mxlinalg::norm(
+              a_v, string_from_ruby(ord), axis_v, keepdims_v, stream_v));
     }
     if (RB_INTEGER_TYPE_P(ord) || RB_FLOAT_TYPE_P(ord)) {
-      return array_wrap(mxlinalg::norm(a_v, NUM2DBL(ord), axis_v, keepdims_v, stream_v));
+      return array_wrap(
+          mxlinalg::norm(a_v, NUM2DBL(ord), axis_v, keepdims_v, stream_v));
     }
 
-    rb_raise(rb_eTypeError, "ord must be nil, integer, float, symbol, or string");
+    rb_raise(
+        rb_eTypeError, "ord must be nil, integer, float, symbol, or string");
     return Qnil;
   } catch (const std::exception& error) {
     raise_std_exception(error);
@@ -5562,7 +5652,20 @@ static VALUE core_scaled_dot_product_attention(int argc, VALUE* argv, VALUE) {
     VALUE mask;
     VALUE sinks;
     VALUE stream;
-    rb_scan_args(argc, argv, "34", &q, &k, &v, &scale, &mask, &sinks, &stream);
+    VALUE window_size, force_fused;
+    rb_scan_args(
+        argc,
+        argv,
+        "36",
+        &q,
+        &k,
+        &v,
+        &scale,
+        &mask,
+        &sinks,
+        &stream,
+        &window_size,
+        &force_fused);
 
     std::string mask_mode;
     std::optional<mx::array> mask_arr = std::nullopt;
@@ -5577,15 +5680,18 @@ static VALUE core_scaled_dot_product_attention(int argc, VALUE* argv, VALUE) {
     auto sinks_v = optional_array_from_value(sinks);
     const float scale_v = NIL_P(scale) ? 1.0f : static_cast<float>(NUM2DBL(scale));
 
-    return array_wrap(mxfast::scaled_dot_product_attention(
-        array_from_ruby(q, std::nullopt),
-        array_from_ruby(k, std::nullopt),
-        array_from_ruby(v, std::nullopt),
-        scale_v,
-        mask_mode,
-        mask_arr,
-        sinks_v,
-        stream_or_device_from_value(stream)));
+    return array_wrap(
+        mxfast::scaled_dot_product_attention(
+            array_from_ruby(q, std::nullopt),
+            array_from_ruby(k, std::nullopt),
+            array_from_ruby(v, std::nullopt),
+            scale_v,
+            optional_int(window_size).value_or(-1),
+            mask_mode,
+            mask_arr,
+            sinks_v,
+            RTEST(force_fused),
+            stream_or_device_from_value(stream)));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -5630,7 +5736,8 @@ static VALUE core_log(VALUE, VALUE array) {
 
 static VALUE core_logaddexp(VALUE, VALUE a, VALUE b) {
   try {
-    return array_wrap(mx::logaddexp(array_from_ruby(a, std::nullopt), array_from_ruby(b, std::nullopt)));
+    auto [lhs, rhs] = binary_operands(a, b);
+    return array_wrap(mx::logaddexp(lhs, rhs));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -5642,17 +5749,29 @@ static VALUE core_logsumexp(int argc, VALUE* argv, VALUE) {
     VALUE array;
     VALUE axis;
     VALUE keepdims;
-    rb_scan_args(argc, argv, "12", &array, &axis, &keepdims);
+    VALUE stream;
+    rb_scan_args(argc, argv, "13", &array, &axis, &keepdims, &stream);
     const bool keepdims_v = NIL_P(keepdims) ? false : RTEST(keepdims);
     auto a = array_unwrap(array);
 
     if (NIL_P(axis)) {
-      return array_wrap(mx::logsumexp(a, keepdims_v));
+      return array_wrap(
+          mx::logsumexp(a, keepdims_v, stream_or_device_from_value(stream)));
     }
     if (RB_INTEGER_TYPE_P(axis)) {
-      return array_wrap(mx::logsumexp(a, NUM2INT(axis), keepdims_v));
+      return array_wrap(
+          mx::logsumexp(
+              a,
+              NUM2INT(axis),
+              keepdims_v,
+              stream_or_device_from_value(stream)));
     }
-    return array_wrap(mx::logsumexp(a, int_vector_from_ruby(axis), keepdims_v));
+    return array_wrap(
+        mx::logsumexp(
+            a,
+            int_vector_from_ruby(axis),
+            keepdims_v,
+            stream_or_device_from_value(stream)));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -5764,7 +5883,8 @@ static VALUE core_arctanh(VALUE, VALUE array) {
 
 static VALUE core_arctan2(VALUE, VALUE a, VALUE b) {
   try {
-    return array_wrap(mx::arctan2(array_from_ruby(a, std::nullopt), array_from_ruby(b, std::nullopt)));
+    auto [lhs, rhs] = binary_operands(a, b);
+    return array_wrap(mx::arctan2(lhs, rhs));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -5939,7 +6059,8 @@ static VALUE core_rsqrt(VALUE, VALUE array) {
 
 static VALUE core_floor_divide(VALUE, VALUE a, VALUE b) {
   try {
-    return array_wrap(mx::floor_divide(array_from_ruby(a, std::nullopt), array_from_ruby(b, std::nullopt)));
+    auto [lhs, rhs] = binary_operands(a, b);
+    return array_wrap(mx::floor_divide(lhs, rhs));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -5948,7 +6069,8 @@ static VALUE core_floor_divide(VALUE, VALUE a, VALUE b) {
 
 static VALUE core_left_shift(VALUE, VALUE a, VALUE b) {
   try {
-    return array_wrap(mx::left_shift(array_from_ruby(a, std::nullopt), array_from_ruby(b, std::nullopt)));
+    auto [lhs, rhs] = binary_operands(a, b);
+    return array_wrap(mx::left_shift(lhs, rhs));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -5957,7 +6079,8 @@ static VALUE core_left_shift(VALUE, VALUE a, VALUE b) {
 
 static VALUE core_right_shift(VALUE, VALUE a, VALUE b) {
   try {
-    return array_wrap(mx::right_shift(array_from_ruby(a, std::nullopt), array_from_ruby(b, std::nullopt)));
+    auto [lhs, rhs] = binary_operands(a, b);
+    return array_wrap(mx::right_shift(lhs, rhs));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -6034,7 +6157,8 @@ static VALUE core_nan_to_num(int argc, VALUE* argv, VALUE) {
 
 static VALUE core_minimum(VALUE, VALUE a, VALUE b) {
   try {
-    return array_wrap(mx::minimum(array_from_ruby(a, std::nullopt), array_from_ruby(b, std::nullopt)));
+    auto [lhs, rhs] = binary_operands(a, b);
+    return array_wrap(mx::minimum(lhs, rhs));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -6043,7 +6167,8 @@ static VALUE core_minimum(VALUE, VALUE a, VALUE b) {
 
 static VALUE core_maximum(VALUE, VALUE a, VALUE b) {
   try {
-    return array_wrap(mx::maximum(array_from_ruby(a, std::nullopt), array_from_ruby(b, std::nullopt)));
+    auto [lhs, rhs] = binary_operands(a, b);
+    return array_wrap(mx::maximum(lhs, rhs));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -6080,10 +6205,12 @@ static VALUE core_clip(int argc, VALUE* argv, VALUE) {
     }
 
     auto input = array_from_ruby(array, std::nullopt);
-    std::optional<mx::array> min_value =
-        NIL_P(a_min) ? std::nullopt : std::make_optional(array_from_ruby(a_min, std::nullopt));
-    std::optional<mx::array> max_value =
-        NIL_P(a_max) ? std::nullopt : std::make_optional(array_from_ruby(a_max, std::nullopt));
+    std::optional<mx::array> min_value = NIL_P(a_min)
+        ? std::nullopt
+        : std::make_optional(operand_from_ruby(a_min, input.dtype()));
+    std::optional<mx::array> max_value = NIL_P(a_max)
+        ? std::nullopt
+        : std::make_optional(operand_from_ruby(a_max, input.dtype()));
 
     return array_wrap(mx::clip(input, min_value, max_value));
   } catch (const std::exception& error) {
@@ -6103,7 +6230,8 @@ static VALUE core_logical_not(VALUE, VALUE a) {
 
 static VALUE core_logical_and(VALUE, VALUE a, VALUE b) {
   try {
-    return array_wrap(mx::logical_and(array_from_ruby(a, std::nullopt), array_from_ruby(b, std::nullopt)));
+    auto [lhs, rhs] = binary_operands(a, b);
+    return array_wrap(mx::logical_and(lhs, rhs));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -6112,7 +6240,8 @@ static VALUE core_logical_and(VALUE, VALUE a, VALUE b) {
 
 static VALUE core_logical_or(VALUE, VALUE a, VALUE b) {
   try {
-    return array_wrap(mx::logical_or(array_from_ruby(a, std::nullopt), array_from_ruby(b, std::nullopt)));
+    auto [lhs, rhs] = binary_operands(a, b);
+    return array_wrap(mx::logical_or(lhs, rhs));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -6121,7 +6250,8 @@ static VALUE core_logical_or(VALUE, VALUE a, VALUE b) {
 
 static VALUE core_bitwise_and(VALUE, VALUE a, VALUE b) {
   try {
-    return array_wrap(mx::bitwise_and(array_from_ruby(a, std::nullopt), array_from_ruby(b, std::nullopt)));
+    auto [lhs, rhs] = binary_operands(a, b);
+    return array_wrap(mx::bitwise_and(lhs, rhs));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -6130,7 +6260,8 @@ static VALUE core_bitwise_and(VALUE, VALUE a, VALUE b) {
 
 static VALUE core_bitwise_or(VALUE, VALUE a, VALUE b) {
   try {
-    return array_wrap(mx::bitwise_or(array_from_ruby(a, std::nullopt), array_from_ruby(b, std::nullopt)));
+    auto [lhs, rhs] = binary_operands(a, b);
+    return array_wrap(mx::bitwise_or(lhs, rhs));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -6139,7 +6270,8 @@ static VALUE core_bitwise_or(VALUE, VALUE a, VALUE b) {
 
 static VALUE core_bitwise_xor(VALUE, VALUE a, VALUE b) {
   try {
-    return array_wrap(mx::bitwise_xor(array_from_ruby(a, std::nullopt), array_from_ruby(b, std::nullopt)));
+    auto [lhs, rhs] = binary_operands(a, b);
+    return array_wrap(mx::bitwise_xor(lhs, rhs));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -6162,13 +6294,17 @@ static VALUE core_allclose(int argc, VALUE* argv, VALUE) {
     VALUE rtol;
     VALUE atol;
     VALUE equal_nan;
-    rb_scan_args(argc, argv, "23", &a, &b, &rtol, &atol, &equal_nan);
+    VALUE as_array;
+    rb_scan_args(argc, argv, "24", &a, &b, &rtol, &atol, &equal_nan, &as_array);
 
     const double rtol_v = NIL_P(rtol) ? 1e-5 : NUM2DBL(rtol);
     const double atol_v = NIL_P(atol) ? 1e-8 : NUM2DBL(atol);
     const bool equal_nan_v = NIL_P(equal_nan) ? false : RTEST(equal_nan);
 
     auto out = mx::allclose(array_unwrap(a), array_unwrap(b), rtol_v, atol_v, equal_nan_v);
+    if (RTEST(as_array) || out.is_tracer()) {
+      return array_wrap(out);
+    }
     return out.item<bool>() ? Qtrue : Qfalse;
   } catch (const std::exception& error) {
     raise_std_exception(error);
@@ -6178,7 +6314,8 @@ static VALUE core_allclose(int argc, VALUE* argv, VALUE) {
 
 static VALUE core_equal(VALUE, VALUE a, VALUE b) {
   try {
-    return array_wrap(mx::equal(array_from_ruby(a, std::nullopt), array_from_ruby(b, std::nullopt)));
+    auto [lhs, rhs] = binary_operands(a, b);
+    return array_wrap(mx::equal(lhs, rhs));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -6187,7 +6324,8 @@ static VALUE core_equal(VALUE, VALUE a, VALUE b) {
 
 static VALUE core_not_equal(VALUE, VALUE a, VALUE b) {
   try {
-    return array_wrap(mx::not_equal(array_from_ruby(a, std::nullopt), array_from_ruby(b, std::nullopt)));
+    auto [lhs, rhs] = binary_operands(a, b);
+    return array_wrap(mx::not_equal(lhs, rhs));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -6196,7 +6334,8 @@ static VALUE core_not_equal(VALUE, VALUE a, VALUE b) {
 
 static VALUE core_greater(VALUE, VALUE a, VALUE b) {
   try {
-    return array_wrap(mx::greater(array_from_ruby(a, std::nullopt), array_from_ruby(b, std::nullopt)));
+    auto [lhs, rhs] = binary_operands(a, b);
+    return array_wrap(mx::greater(lhs, rhs));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -6205,7 +6344,8 @@ static VALUE core_greater(VALUE, VALUE a, VALUE b) {
 
 static VALUE core_greater_equal(VALUE, VALUE a, VALUE b) {
   try {
-    return array_wrap(mx::greater_equal(array_from_ruby(a, std::nullopt), array_from_ruby(b, std::nullopt)));
+    auto [lhs, rhs] = binary_operands(a, b);
+    return array_wrap(mx::greater_equal(lhs, rhs));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -6214,7 +6354,8 @@ static VALUE core_greater_equal(VALUE, VALUE a, VALUE b) {
 
 static VALUE core_less(VALUE, VALUE a, VALUE b) {
   try {
-    return array_wrap(mx::less(array_from_ruby(a, std::nullopt), array_from_ruby(b, std::nullopt)));
+    auto [lhs, rhs] = binary_operands(a, b);
+    return array_wrap(mx::less(lhs, rhs));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -6223,7 +6364,8 @@ static VALUE core_less(VALUE, VALUE a, VALUE b) {
 
 static VALUE core_less_equal(VALUE, VALUE a, VALUE b) {
   try {
-    return array_wrap(mx::less_equal(array_from_ruby(a, std::nullopt), array_from_ruby(b, std::nullopt)));
+    auto [lhs, rhs] = binary_operands(a, b);
+    return array_wrap(mx::less_equal(lhs, rhs));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -6232,10 +6374,9 @@ static VALUE core_less_equal(VALUE, VALUE a, VALUE b) {
 
 static VALUE core_where(VALUE, VALUE condition, VALUE x, VALUE y) {
   try {
-    return array_wrap(mx::where(
-        array_from_ruby(condition, std::nullopt),
-        array_from_ruby(x, std::nullopt),
-        array_from_ruby(y, std::nullopt)));
+    auto [lhs, rhs] = binary_operands(x, y);
+    return array_wrap(
+        mx::where(array_from_ruby(condition, std::nullopt), lhs, rhs));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -6247,13 +6388,17 @@ static VALUE core_array_equal(int argc, VALUE* argv, VALUE) {
     VALUE a;
     VALUE b;
     VALUE equal_nan;
-    rb_scan_args(argc, argv, "21", &a, &b, &equal_nan);
+    VALUE as_array;
+    rb_scan_args(argc, argv, "22", &a, &b, &equal_nan, &as_array);
     const bool equal_nan_v = NIL_P(equal_nan) ? false : RTEST(equal_nan);
 
     auto out = mx::array_equal(
         array_from_ruby(a, std::nullopt),
         array_from_ruby(b, std::nullopt),
         equal_nan_v);
+    if (RTEST(as_array) || out.is_tracer()) {
+      return array_wrap(out);
+    }
     return out.item<bool>() ? Qtrue : Qfalse;
   } catch (const std::exception& error) {
     raise_std_exception(error);
@@ -6331,34 +6476,6 @@ static VALUE core_arange(int argc, VALUE* argv, VALUE) {
   }
 }
 
-static VALUE core_linspace(int argc, VALUE* argv, VALUE) {
-  try {
-    if (argc < 2 || argc > 4) {
-      rb_raise(rb_eArgError, "linspace expects 2 to 4 arguments");
-    }
-
-    const double start = NUM2DBL(argv[0]);
-    const double stop = NUM2DBL(argv[1]);
-    int num = 50;
-    mx::Dtype dtype = mx::float32;
-
-    if (argc == 3) {
-      if (value_looks_like_dtype(argv[2])) {
-        dtype = optional_dtype_from_value(argv[2]).value_or(mx::float32);
-      } else {
-        num = NUM2INT(argv[2]);
-      }
-    } else if (argc == 4) {
-      num = NUM2INT(argv[2]);
-      dtype = optional_dtype_from_value(argv[3]).value_or(mx::float32);
-    }
-
-    return array_wrap(mx::linspace(start, stop, num, dtype));
-  } catch (const std::exception& error) {
-    raise_std_exception(error);
-    return Qnil;
-  }
-}
 
 static VALUE core_zeros(int argc, VALUE* argv, VALUE) {
   try {
@@ -6410,23 +6527,7 @@ static VALUE core_full(int argc, VALUE* argv, VALUE) {
   }
 }
 
-static VALUE core_zeros_like(VALUE, VALUE array) {
-  try {
-    return array_wrap(mx::zeros_like(array_unwrap(array)));
-  } catch (const std::exception& error) {
-    raise_std_exception(error);
-    return Qnil;
-  }
-}
 
-static VALUE core_ones_like(VALUE, VALUE array) {
-  try {
-    return array_wrap(mx::ones_like(array_unwrap(array)));
-  } catch (const std::exception& error) {
-    raise_std_exception(error);
-    return Qnil;
-  }
-}
 
 static VALUE core_eye(int argc, VALUE* argv, VALUE) {
   try {
@@ -6567,10 +6668,14 @@ static VALUE core_triu(int argc, VALUE* argv, VALUE) {
   }
 }
 
-static VALUE core_astype(VALUE, VALUE array, VALUE dtype) {
+static VALUE core_astype(VALUE, VALUE array, VALUE dtype, VALUE stream) {
   try {
     auto target_dtype = optional_dtype_from_value(dtype).value_or(mx::float32);
-    return array_wrap(mx::astype(array_unwrap(array), target_dtype));
+    return array_wrap(
+        mx::astype(
+            array_unwrap(array),
+            target_dtype,
+            stream_or_device_from_value(stream)));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -6669,8 +6774,7 @@ static VALUE core_clear_cache(VALUE) {
 
 static VALUE core_metal_is_available(VALUE) {
   try {
-    const mx::Device gpu_device(mx::Device::gpu, 0);
-    return mx::is_available(gpu_device) ? Qtrue : Qfalse;
+    return mxmetal::is_available() ? Qtrue : Qfalse;
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -6700,7 +6804,7 @@ static VALUE core_metal_stop_capture(VALUE) {
 static VALUE core_metal_device_info(VALUE) {
   try {
     const mx::Device gpu_device(mx::Device::gpu, 0);
-    if (!mx::is_available(gpu_device)) {
+    if (!mxmetal::is_available()) {
       rb_raise(rb_eRuntimeError, "[metal_device_info] Metal GPU device is not available");
     }
 
@@ -6742,10 +6846,43 @@ static VALUE core_init(int argc, VALUE* argv, VALUE) {
   try {
     VALUE strict;
     VALUE backend;
-    rb_scan_args(argc, argv, "02", &strict, &backend);
+    VALUE factory;
+    rb_scan_args(argc, argv, "03", &strict, &backend, &factory);
     const bool strict_v = RTEST(strict);
     const std::string backend_v = NIL_P(backend) ? "any" : string_from_ruby(backend);
-    return group_wrap(mxdist::init(strict_v, backend_v));
+    if (NIL_P(factory))
+      return group_wrap(
+          mxdist::init(strict_v, backend_v),
+          backend_v == "jaccl" || backend_v == "nccl");
+    if (backend_v != "jaccl")
+      rb_raise(rb_eArgError, "all_gather_factory requires the jaccl backend");
+    if (!rb_respond_to(factory, rb_intern("call")))
+      rb_raise(rb_eTypeError, "expected a callable");
+
+    // JACCL invokes the side channel synchronously during initialization.
+    // Keep the callable rooted while the backend owns the group.
+    auto make_gather = [factory](int rank, int size) -> mxdist::AllGatherFn {
+      VALUE fn = call_ruby(
+          factory, rb_ary_new_from_args(2, INT2NUM(rank), INT2NUM(size)));
+      if (!rb_respond_to(fn, rb_intern("call"))) {
+        throw std::invalid_argument(
+            "all_gather_factory must return a callable");
+      }
+      rb_ivar_set(cGroup, rb_intern("@jaccl_side_channel"), fn);
+      return [fn, size](const char* src, char* dst, size_t bytes) {
+        VALUE result = call_ruby(
+            fn,
+            rb_ary_new_from_args(2, rb_str_new(src, bytes), SIZET2NUM(bytes)));
+        size_t expected = bytes * size;
+        if (!RB_TYPE_P(result, T_STRING) ||
+            static_cast<size_t>(RSTRING_LEN(result)) != expected) {
+          throw std::invalid_argument(
+              "all-gather returned an invalid byte string");
+        }
+        std::memcpy(dst, RSTRING_PTR(result), expected);
+      };
+    };
+    return group_wrap(mxdist::init(strict_v, backend_v, make_gather), true);
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -6820,17 +6957,40 @@ static VALUE core_all_gather(int argc, VALUE* argv, VALUE) {
   }
 }
 
+// MLX 0.33 implements sum_scatter on JACCL and NCCL. Ring and MPI
+// throw during evaluation. Auto-selected groups do not expose the backend
+// name, so use the equivalent all-reduce and local slice there too.
+static bool has_native_sum_scatter(VALUE group) {
+  if (NIL_P(group))
+    return false;
+  GroupWrapper* wrapper = nullptr;
+  TypedData_Get_Struct(group, GroupWrapper, &group_data_type, wrapper);
+  return wrapper->native_sum_scatter;
+}
+
+static mx::array reduce_scatter(
+    const mx::array& x,
+    const mxdist::Group& group,
+    bool native,
+    mx::StreamOrDevice stream = {}) {
+  if (native || group.size() == 1 || !x.ndim() || x.shape(0) % group.size())
+    return mxdist::sum_scatter(x, group, stream);
+  auto reduced = mxdist::all_sum(x, group, stream);
+  return mx::split(reduced, group.size(), 0, stream).at(group.rank());
+}
+
 static VALUE core_sum_scatter(int argc, VALUE* argv, VALUE) {
   try {
     VALUE x;
     VALUE group;
     VALUE stream;
     rb_scan_args(argc, argv, "12", &x, &group, &stream);
-    return array_wrap(
-        mxdist::sum_scatter(
-            array_from_ruby(x, std::nullopt),
-            optional_group_from_value(group),
-            stream_or_device_from_value(stream)));
+    auto g = NIL_P(group) ? mxdist::init() : group_unwrap(group);
+    return array_wrap(reduce_scatter(
+        array_from_ruby(x, std::nullopt),
+        g,
+        has_native_sum_scatter(group),
+        stream_or_device_from_value(stream)));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -6936,7 +7096,7 @@ static VALUE core_is_available(VALUE, VALUE device_or_type) {
 
 static VALUE core_device_count(VALUE, VALUE type) {
   try {
-    return INT2NUM(mx::device_count(device_type_from_value(type)));
+    return INT2NUM(mx::device_count(device_from_object_or_type(type).type));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -7090,18 +7250,32 @@ static VALUE core_metal_kernel(int argc, VALUE* argv, VALUE) {
     VALUE header;
     VALUE ensure_row_contiguous;
     VALUE atomic_outputs;
+    VALUE math_mode;
     rb_scan_args(
         argc,
         argv,
-        "43",
+        "44",
         &name,
         &input_names,
         &output_names,
         &source,
         &header,
         &ensure_row_contiguous,
-        &atomic_outputs);
+        &atomic_outputs,
+        &math_mode);
 
+    mxfast::CompileOptions options;
+    if (!NIL_P(math_mode)) {
+      const auto mode = string_from_ruby(math_mode);
+      if (mode == "safe")
+        options.math_mode = mxfast::MathMode::Safe;
+      else if (mode == "relaxed")
+        options.math_mode = mxfast::MathMode::Relaxed;
+      else if (mode == "fast")
+        options.math_mode = mxfast::MathMode::Fast;
+      else
+        throw std::invalid_argument("math_mode must be safe, relaxed or fast");
+    }
     auto kernel = mxfast::metal_kernel(
         string_from_ruby(name),
         string_vector_from_ruby(input_names, "input_names"),
@@ -7109,7 +7283,8 @@ static VALUE core_metal_kernel(int argc, VALUE* argv, VALUE) {
         string_from_ruby(source),
         NIL_P(header) ? std::string{} : string_from_ruby(header),
         NIL_P(ensure_row_contiguous) ? true : RTEST(ensure_row_contiguous),
-        RTEST(atomic_outputs));
+        RTEST(atomic_outputs),
+        options);
     VALUE refs = rb_ary_new();
     for (int i = 0; i < argc; ++i) {
       rb_ary_push(refs, argv[i]);
@@ -7197,9 +7372,10 @@ static VALUE core_precompiled_cuda_kernel(int argc, VALUE* argv, VALUE) {
       init_value_v = static_cast<float>(NUM2DBL(init_value));
     }
 
+    Check_Type(compiled_source, T_STRING);
     auto outputs = mxfast::precompiled_cuda_kernel(
         string_from_ruby(name),
-        string_from_ruby(compiled_source),
+        std::string(RSTRING_PTR(compiled_source), RSTRING_LEN(compiled_source)),
         array_inputs_from_ruby(inputs),
         shape_vector_from_ruby(output_shapes),
         dtype_vector_from_ruby(output_dtypes),
@@ -7240,7 +7416,10 @@ static VALUE core_eval(int argc, VALUE* argv, VALUE) {
     };
 
     CoreEvalPayload payload{&arrays, nullptr};
-    rb_thread_call_without_gvl(core_eval_without_gvl, &payload, RUBY_UBF_IO, nullptr);
+    // CPU evaluation can run the JIT compiler. Ruby's I/O unblock signal
+    // interrupts MLX's read of its diagnostic pipe and can cause SIGPIPE
+    // in the compiler. Release the GVL and handle interrupts on return.
+    rb_thread_call_without_gvl(core_eval_without_gvl, &payload, nullptr, nullptr);
     rethrow_captured_exception(payload.error);
     return Qnil;
   } catch (const std::exception& error) {
@@ -7272,7 +7451,8 @@ static VALUE core_async_eval(int argc, VALUE* argv, VALUE) {
     };
 
     CoreAsyncEvalPayload payload{&arrays, nullptr};
-    rb_thread_call_without_gvl(core_async_eval_without_gvl, &payload, RUBY_UBF_IO, nullptr);
+    // Scheduling can also compile CPU kernels synchronously (see core_eval).
+    rb_thread_call_without_gvl(core_async_eval_without_gvl, &payload, nullptr, nullptr);
     rethrow_captured_exception(payload.error);
     return Qnil;
   } catch (const std::exception& error) {
@@ -7347,7 +7527,9 @@ static VALUE core_compile(int argc, VALUE* argv, VALUE) {
     rb_ary_push(refs, fun);
     rb_ary_push(refs, inputs);
     rb_ary_push(refs, outputs);
-    return function_wrap_vector(std::move(compiled), refs, true);
+    // Tracing and retracing call the Ruby function. Only imported graphs can
+    // run without the GVL for the entire call.
+    return function_wrap_vector(std::move(compiled), refs);
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -7445,6 +7627,43 @@ static VALUE core_vmap(int argc, VALUE* argv, VALUE) {
   }
 }
 
+// Convert the nested records in ExportCallbackInput without going through
+// JSON. Constants remain arrays and input/output descriptors retain dtypes.
+template <class T>
+static VALUE export_value(const T& value) {
+  if constexpr (std::is_same_v<T, std::string>) {
+    return rb_utf8_str_new(value.data(), value.size());
+  } else if constexpr (std::is_same_v<T, mx::array>) {
+    return array_wrap(value);
+  } else if constexpr (std::is_same_v<T, mx::Dtype>) {
+    return dtype_wrap(value);
+  } else if constexpr (std::is_same_v<T, bool>) {
+    return value ? Qtrue : Qfalse;
+  } else if constexpr (std::is_integral_v<T>) {
+    return std::is_signed_v<T> ? LL2NUM(value) : ULL2NUM(value);
+  } else if constexpr (std::is_floating_point_v<T>) {
+    return DBL2NUM(value);
+  } else if constexpr (std::is_same_v<T, std::optional<float>>) {
+    return value ? DBL2NUM(*value) : Qnil;
+  } else if constexpr (requires { std::variant_size<T>::value; }) {
+    return std::visit(
+        [](const auto& item) { return export_value(item); }, value);
+  } else if constexpr (requires { std::tuple_size<T>::value; }) {
+    VALUE tuple = rb_ary_new_capa(std::tuple_size_v<T>);
+    std::apply(
+        [&](const auto&... item) {
+          (rb_ary_push(tuple, export_value(item)), ...);
+        },
+        value);
+    return tuple;
+  } else {
+    VALUE array = rb_ary_new_capa(value.size());
+    for (const auto& item : value)
+      rb_ary_push(array, export_value(item));
+    return array;
+  }
+}
+
 static VALUE core_export_function(int argc, VALUE* argv, VALUE) {
   try {
     if (argc < 2) {
@@ -7455,8 +7674,20 @@ static VALUE core_export_function(int argc, VALUE* argv, VALUE) {
 
     bool shapeless = false;
     int end = argc;
-    if (argc > 2 && (argv[argc - 1] == Qtrue || argv[argc - 1] == Qfalse)) {
-      shapeless = RTEST(argv[argc - 1]);
+    std::string metadata;
+    VALUE kwargs_hash = Qnil;
+    if (rb_keyword_given_p()) {
+      VALUE options = rb_hash_dup(argv[--end]);
+      VALUE meta = rb_hash_delete(options, ID2SYM(rb_intern("metadata")));
+      if (!NIL_P(meta))
+        metadata = string_from_ruby(meta);
+      shapeless =
+          RTEST(rb_hash_delete(options, ID2SYM(rb_intern("shapeless"))));
+      if (RHASH_SIZE(options))
+        kwargs_hash = options;
+    }
+    if (end > 2 && (argv[end - 1] == Qtrue || argv[end - 1] == Qfalse)) {
+      shapeless = RTEST(argv[end - 1]);
       end -= 1;
     }
 
@@ -7466,8 +7697,9 @@ static VALUE core_export_function(int argc, VALUE* argv, VALUE) {
       extras.push_back(argv[i]);
     }
 
-    VALUE kwargs_hash = Qnil;
     if (!extras.empty() && RB_TYPE_P(extras.back(), T_HASH)) {
+      if (!NIL_P(kwargs_hash))
+        rb_raise(rb_eArgError, "multiple keyword argument hashes");
       kwargs_hash = extras.back();
       extras.pop_back();
     }
@@ -7495,12 +7727,23 @@ static VALUE core_export_function(int argc, VALUE* argv, VALUE) {
           "[export_function] Inputs must include at least one positional or keyword array");
     }
 
-    mx::export_function(
-        string_from_ruby(file),
-        args_kwargs_function_from_callable(fun),
-        args,
-        kwargs,
-        shapeless);
+    auto trace = args_kwargs_function_from_callable(fun);
+    if (rb_respond_to(file, symbol_ids().call)) {
+      if (!metadata.empty())
+        throw std::invalid_argument(
+            "metadata is only supported when exporting to a file");
+      mx::ExportCallback callback =
+          [file](const mx::ExportCallbackInput& record) {
+            VALUE fields = rb_hash_new();
+            for (const auto& [key, value] : record)
+              rb_hash_aset(fields, export_value(key), export_value(value));
+            call_ruby(file, rb_ary_new_from_args(1, fields));
+          };
+      mx::export_function(callback, trace, args, kwargs, shapeless);
+    } else {
+      mx::export_function(
+          string_from_ruby(file), trace, args, kwargs, shapeless, metadata);
+    }
     return Qnil;
   } catch (const std::exception& error) {
     raise_std_exception(error);
@@ -7508,7 +7751,7 @@ static VALUE core_export_function(int argc, VALUE* argv, VALUE) {
   }
 }
 
-static VALUE core_import_function(VALUE, VALUE file) {
+static VALUE core_import_function(VALUE, VALUE file, VALUE return_metadata) {
   try {
     auto imported = mx::import_function(string_from_ruby(file));
     auto wrapped = [imported](const mx::Args& args, const mx::Kwargs& kwargs) mutable {
@@ -7516,7 +7759,13 @@ static VALUE core_import_function(VALUE, VALUE file) {
     };
     VALUE refs = rb_ary_new();
     rb_ary_push(refs, file);
-    return function_wrap_args_kwargs(std::move(wrapped), refs, false, true);
+    VALUE function =
+        function_wrap_args_kwargs(std::move(wrapped), refs, false, true);
+    if (!RTEST(return_metadata))
+      return function;
+    const auto& metadata = imported.metadata();
+    return rb_ary_new_from_args(
+        2, function, rb_utf8_str_new(metadata.data(), metadata.size()));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -7528,9 +7777,13 @@ static VALUE core_exporter(int argc, VALUE* argv, VALUE) {
     VALUE file;
     VALUE fun;
     VALUE shapeless;
-    rb_scan_args(argc, argv, "21", &file, &fun, &shapeless);
-    auto exporter =
-        mx::exporter(string_from_ruby(file), args_kwargs_function_from_callable(fun), RTEST(shapeless));
+    VALUE metadata;
+    rb_scan_args(argc, argv, "22", &file, &fun, &shapeless, &metadata);
+    auto exporter = mx::exporter(
+        string_from_ruby(file),
+        args_kwargs_function_from_callable(fun),
+        RTEST(shapeless),
+        NIL_P(metadata) ? std::string{} : string_from_ruby(metadata));
     VALUE refs = rb_ary_new();
     rb_ary_push(refs, file);
     rb_ary_push(refs, fun);
@@ -7660,6 +7913,1377 @@ static VALUE core_newaxis(VALUE) {
   return Qnil;
 }
 
+template <typename F>
+static VALUE with_mlx_errors(F&& fn) {
+  try {
+    return fn();
+  } catch (const std::exception& error) {
+    raise_std_exception(error);
+    return Qnil;
+  }
+}
+
+// Custom transforms may survive the Ruby call that produced their graph.
+// A primitive can be freed on an MLX worker, where the Ruby GC API cannot
+// be used. Only keep weak references here. Ruby marks live callbacks and
+// prunes expired entries under the GVL at collection time.
+using TransformRoots = std::vector<std::weak_ptr<VALUE>>;
+static TransformRoots transform_roots;
+
+static void mark_transform_callbacks(void* ptr) {
+  auto& roots = *static_cast<TransformRoots*>(ptr);
+  std::erase_if(roots, [](const auto& weak) {
+    if (auto callbacks = weak.lock()) {
+      rb_gc_mark(*callbacks);
+      return false;
+    }
+    return true;
+  });
+}
+
+static const rb_data_type_t transform_roots_type = {
+    "MLX::Core::TransformRoots",
+    {mark_transform_callbacks, nullptr, nullptr, nullptr, nullptr},
+    nullptr,
+    nullptr,
+    0,
+};
+
+static VALUE ruby_axis_list(const std::vector<int>& axes) {
+  VALUE list = rb_ary_new_capa(axes.size());
+  for (int axis : axes)
+    rb_ary_push(list, axis < 0 ? Qnil : INT2NUM(axis));
+  return list;
+}
+
+static VALUE native_custom_apply(VALUE, VALUE inputs, VALUE callbacks) {
+  return with_mlx_errors([&]() -> VALUE {
+    Check_Type(callbacks, T_ARRAY);
+    if (RARRAY_LEN(callbacks) != 4)
+      throw std::invalid_argument(
+          "expected forward, vjp, jvp and vmap callbacks");
+    using Arrays = std::vector<mx::array>;
+    using Axes = std::vector<int>;
+    auto values = array_vector_from_ruby(inputs);
+    auto refs = std::make_shared<VALUE>(callbacks);
+    auto invoke = [refs](int index, VALUE args) {
+      return call_ruby(rb_ary_entry(*refs, index), args);
+    };
+    auto forward = [invoke](const Arrays& args) {
+      auto result =
+          invoke(0, rb_ary_new_from_args(1, ruby_array_of_arrays(args)));
+      return array_vector_from_ruby(result);
+    };
+
+    if (std::none_of(values.begin(), values.end(), [](const auto& a) {
+          return a.is_tracer();
+        })) {
+      return ruby_array_of_arrays(forward(values));
+    }
+
+    transform_roots.emplace_back(refs);
+    std::optional<
+        std::function<Arrays(const Arrays&, const Arrays&, const Arrays&)>>
+        vjp;
+    std::optional<
+        std::function<Arrays(const Arrays&, const Arrays&, const Axes&)>>
+        jvp;
+    std::optional<
+        std::function<std::pair<Arrays, Axes>(const Arrays&, const Axes&)>>
+        vmap;
+    if (!NIL_P(rb_ary_entry(callbacks, 1))) {
+      vjp = [invoke](
+                const Arrays& primals,
+                const Arrays& cotangents,
+                const Arrays& outputs) {
+        VALUE args = rb_ary_new();
+        rb_ary_push(args, ruby_array_of_arrays(primals));
+        rb_ary_push(args, ruby_array_of_arrays(cotangents));
+        rb_ary_push(args, ruby_array_of_arrays(outputs));
+        auto result = array_vector_from_ruby(invoke(1, args));
+        if (result.size() != primals.size())
+          throw std::invalid_argument(
+              "custom vjp must return one gradient per input array");
+        return result;
+      };
+    }
+    if (!NIL_P(rb_ary_entry(callbacks, 2))) {
+      jvp = [invoke](
+                const Arrays& primals,
+                const Arrays& tangents,
+                const Axes& argnums) {
+        VALUE args = rb_ary_new();
+        rb_ary_push(args, ruby_array_of_arrays(primals));
+        rb_ary_push(args, ruby_array_of_arrays(tangents));
+        rb_ary_push(args, ruby_axis_list(argnums));
+        return array_vector_from_ruby(invoke(2, args));
+      };
+    }
+    if (!NIL_P(rb_ary_entry(callbacks, 3))) {
+      vmap = [invoke](const Arrays& primals, const Axes& axes) {
+        VALUE args = rb_ary_new();
+        rb_ary_push(args, ruby_array_of_arrays(primals));
+        rb_ary_push(args, ruby_axis_list(axes));
+        VALUE result = invoke(3, args);
+        Check_Type(result, T_ARRAY);
+        return std::make_pair(
+            array_vector_from_ruby(rb_ary_entry(result, 0)),
+            int_vector_from_ruby(rb_ary_entry(result, 1)));
+      };
+    }
+    auto fun = mx::custom_function(forward, vjp, jvp, vmap);
+    return ruby_array_of_arrays(fun(values));
+  });
+}
+
+static VALUE
+core_fft(VALUE, VALUE input, VALUE n, VALUE axis, VALUE norm, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto a = array_unwrap(input);
+    auto s = stream_or_device_from_value(stream);
+    auto mode = fft_norm(norm);
+    int dim = NUM2INT(axis);
+    return array_wrap(
+        NIL_P(n) ? mxfft::fft(a, dim, mode, s)
+                 : mxfft::fft(a, NUM2INT(n), dim, mode, s));
+  });
+}
+
+static VALUE
+core_ifft(VALUE, VALUE input, VALUE n, VALUE axis, VALUE norm, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto a = array_unwrap(input);
+    auto s = stream_or_device_from_value(stream);
+    auto mode = fft_norm(norm);
+    int dim = NUM2INT(axis);
+    return array_wrap(
+        NIL_P(n) ? mxfft::ifft(a, dim, mode, s)
+                 : mxfft::ifft(a, NUM2INT(n), dim, mode, s));
+  });
+}
+
+static VALUE
+core_rfft(VALUE, VALUE input, VALUE n, VALUE axis, VALUE norm, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto a = array_unwrap(input);
+    auto s = stream_or_device_from_value(stream);
+    auto mode = fft_norm(norm);
+    int dim = NUM2INT(axis);
+    return array_wrap(
+        NIL_P(n) ? mxfft::rfft(a, dim, mode, s)
+                 : mxfft::rfft(a, NUM2INT(n), dim, mode, s));
+  });
+}
+
+static VALUE
+core_irfft(VALUE, VALUE input, VALUE n, VALUE axis, VALUE norm, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto a = array_unwrap(input);
+    auto s = stream_or_device_from_value(stream);
+    auto mode = fft_norm(norm);
+    int dim = NUM2INT(axis);
+    return array_wrap(
+        NIL_P(n) ? mxfft::irfft(a, dim, mode, s)
+                 : mxfft::irfft(a, NUM2INT(n), dim, mode, s));
+  });
+}
+
+static VALUE
+core_hfft(VALUE, VALUE input, VALUE n, VALUE axis, VALUE norm, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto a = array_unwrap(input);
+    auto s = stream_or_device_from_value(stream);
+    auto mode = fft_norm(norm);
+    int dim = NUM2INT(axis);
+    return array_wrap(
+        NIL_P(n) ? mxfft::hfft(a, dim, mode, s)
+                 : mxfft::hfft(a, NUM2INT(n), dim, mode, s));
+  });
+}
+
+static VALUE
+core_ihfft(VALUE, VALUE input, VALUE n, VALUE axis, VALUE norm, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto a = array_unwrap(input);
+    auto s = stream_or_device_from_value(stream);
+    auto mode = fft_norm(norm);
+    int dim = NUM2INT(axis);
+    return array_wrap(
+        NIL_P(n) ? mxfft::ihfft(a, dim, mode, s)
+                 : mxfft::ihfft(a, NUM2INT(n), dim, mode, s));
+  });
+}
+
+static VALUE
+core_fft2(VALUE, VALUE input, VALUE n, VALUE axes, VALUE norm, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto a = array_unwrap(input);
+    auto s = stream_or_device_from_value(stream);
+    auto mode = fft_norm(norm);
+    auto dims = optional_axis_vector_from_value(axes);
+    if (NIL_P(n)) {
+      return array_wrap(
+          dims ? mxfft::fftn(a, *dims, mode, s) : mxfft::fftn(a, mode, s));
+    }
+    auto shape = shape_from_ruby(n);
+    if (!dims) {
+      dims.emplace();
+      for (int i = -static_cast<int>(shape.size()); i < 0; ++i)
+        dims->push_back(i);
+    }
+    return array_wrap(mxfft::fftn(a, shape, *dims, mode, s));
+  });
+}
+
+static VALUE
+core_ifft2(VALUE, VALUE input, VALUE n, VALUE axes, VALUE norm, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto a = array_unwrap(input);
+    auto s = stream_or_device_from_value(stream);
+    auto mode = fft_norm(norm);
+    auto dims = optional_axis_vector_from_value(axes);
+    if (NIL_P(n)) {
+      return array_wrap(
+          dims ? mxfft::ifftn(a, *dims, mode, s) : mxfft::ifftn(a, mode, s));
+    }
+    auto shape = shape_from_ruby(n);
+    if (!dims) {
+      dims.emplace();
+      for (int i = -static_cast<int>(shape.size()); i < 0; ++i)
+        dims->push_back(i);
+    }
+    return array_wrap(mxfft::ifftn(a, shape, *dims, mode, s));
+  });
+}
+
+static VALUE
+core_rfft2(VALUE, VALUE input, VALUE n, VALUE axes, VALUE norm, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto a = array_unwrap(input);
+    auto s = stream_or_device_from_value(stream);
+    auto mode = fft_norm(norm);
+    auto dims = optional_axis_vector_from_value(axes);
+    if (NIL_P(n)) {
+      return array_wrap(
+          dims ? mxfft::rfftn(a, *dims, mode, s) : mxfft::rfftn(a, mode, s));
+    }
+    auto shape = shape_from_ruby(n);
+    if (!dims) {
+      dims.emplace();
+      for (int i = -static_cast<int>(shape.size()); i < 0; ++i)
+        dims->push_back(i);
+    }
+    return array_wrap(mxfft::rfftn(a, shape, *dims, mode, s));
+  });
+}
+
+static VALUE
+core_irfft2(VALUE, VALUE input, VALUE n, VALUE axes, VALUE norm, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto a = array_unwrap(input);
+    auto s = stream_or_device_from_value(stream);
+    auto mode = fft_norm(norm);
+    auto dims = optional_axis_vector_from_value(axes);
+    if (NIL_P(n)) {
+      return array_wrap(
+          dims ? mxfft::irfftn(a, *dims, mode, s) : mxfft::irfftn(a, mode, s));
+    }
+    auto shape = shape_from_ruby(n);
+    if (!dims) {
+      dims.emplace();
+      for (int i = -static_cast<int>(shape.size()); i < 0; ++i)
+        dims->push_back(i);
+    }
+    return array_wrap(mxfft::irfftn(a, shape, *dims, mode, s));
+  });
+}
+
+static VALUE
+core_fftn(VALUE, VALUE input, VALUE n, VALUE axes, VALUE norm, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto a = array_unwrap(input);
+    auto s = stream_or_device_from_value(stream);
+    auto mode = fft_norm(norm);
+    auto dims = optional_axis_vector_from_value(axes);
+    if (NIL_P(n)) {
+      return array_wrap(
+          dims ? mxfft::fftn(a, *dims, mode, s) : mxfft::fftn(a, mode, s));
+    }
+    auto shape = shape_from_ruby(n);
+    if (!dims) {
+      dims.emplace();
+      for (int i = -static_cast<int>(shape.size()); i < 0; ++i)
+        dims->push_back(i);
+    }
+    return array_wrap(mxfft::fftn(a, shape, *dims, mode, s));
+  });
+}
+
+static VALUE
+core_ifftn(VALUE, VALUE input, VALUE n, VALUE axes, VALUE norm, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto a = array_unwrap(input);
+    auto s = stream_or_device_from_value(stream);
+    auto mode = fft_norm(norm);
+    auto dims = optional_axis_vector_from_value(axes);
+    if (NIL_P(n)) {
+      return array_wrap(
+          dims ? mxfft::ifftn(a, *dims, mode, s) : mxfft::ifftn(a, mode, s));
+    }
+    auto shape = shape_from_ruby(n);
+    if (!dims) {
+      dims.emplace();
+      for (int i = -static_cast<int>(shape.size()); i < 0; ++i)
+        dims->push_back(i);
+    }
+    return array_wrap(mxfft::ifftn(a, shape, *dims, mode, s));
+  });
+}
+
+static VALUE
+core_rfftn(VALUE, VALUE input, VALUE n, VALUE axes, VALUE norm, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto a = array_unwrap(input);
+    auto s = stream_or_device_from_value(stream);
+    auto mode = fft_norm(norm);
+    auto dims = optional_axis_vector_from_value(axes);
+    if (NIL_P(n)) {
+      return array_wrap(
+          dims ? mxfft::rfftn(a, *dims, mode, s) : mxfft::rfftn(a, mode, s));
+    }
+    auto shape = shape_from_ruby(n);
+    if (!dims) {
+      dims.emplace();
+      for (int i = -static_cast<int>(shape.size()); i < 0; ++i)
+        dims->push_back(i);
+    }
+    return array_wrap(mxfft::rfftn(a, shape, *dims, mode, s));
+  });
+}
+
+static VALUE
+core_irfftn(VALUE, VALUE input, VALUE n, VALUE axes, VALUE norm, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto a = array_unwrap(input);
+    auto s = stream_or_device_from_value(stream);
+    auto mode = fft_norm(norm);
+    auto dims = optional_axis_vector_from_value(axes);
+    if (NIL_P(n)) {
+      return array_wrap(
+          dims ? mxfft::irfftn(a, *dims, mode, s) : mxfft::irfftn(a, mode, s));
+    }
+    auto shape = shape_from_ruby(n);
+    if (!dims) {
+      dims.emplace();
+      for (int i = -static_cast<int>(shape.size()); i < 0; ++i)
+        dims->push_back(i);
+    }
+    return array_wrap(mxfft::irfftn(a, shape, *dims, mode, s));
+  });
+}
+
+static VALUE core_fftfreq(VALUE, VALUE n, VALUE d, VALUE dtype, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    return array_wrap(
+        mxfft::fftfreq(
+            NUM2INT(n),
+            NUM2DBL(d),
+            optional_dtype_from_value(dtype).value_or(mx::float32),
+            stream_or_device_from_value(stream)));
+  });
+}
+
+static VALUE core_rfftfreq(VALUE, VALUE n, VALUE d, VALUE dtype, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    return array_wrap(
+        mxfft::rfftfreq(
+            NUM2INT(n),
+            NUM2DBL(d),
+            optional_dtype_from_value(dtype).value_or(mx::float32),
+            stream_or_device_from_value(stream)));
+  });
+}
+
+static VALUE core_stft(
+    VALUE,
+    VALUE x,
+    VALUE n_fft,
+    VALUE hop,
+    VALUE win,
+    VALUE window,
+    VALUE center,
+    VALUE pad,
+    VALUE norm,
+    VALUE onesided,
+    VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    return array_wrap(
+        mxfft::stft(
+            array_unwrap(x),
+            NUM2INT(n_fft),
+            optional_int(hop),
+            optional_int(win),
+            optional_array_from_value(window),
+            RTEST(center),
+            string_from_ruby(pad),
+            fft_norm(norm),
+            optional_bool(onesided),
+            stream_or_device_from_value(stream)));
+  });
+}
+
+static VALUE core_istft(
+    VALUE,
+    VALUE x,
+    VALUE n_fft,
+    VALUE hop,
+    VALUE win,
+    VALUE window,
+    VALUE center,
+    VALUE norm,
+    VALUE onesided,
+    VALUE length,
+    VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    return array_wrap(
+        mxfft::istft(
+            array_unwrap(x),
+            optional_int(n_fft),
+            optional_int(hop),
+            optional_int(win),
+            optional_array_from_value(window),
+            RTEST(center),
+            fft_norm(norm),
+            optional_bool(onesided),
+            optional_int(length),
+            stream_or_device_from_value(stream)));
+  });
+}
+
+static VALUE core_trunc(VALUE, VALUE a, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    return array_wrap(
+        mx::trunc(
+            array_from_ruby(a, std::nullopt),
+            stream_or_device_from_value(stream)));
+  });
+}
+
+static VALUE core_positive(VALUE, VALUE a, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    return array_wrap(
+        mx::positive(
+            array_from_ruby(a, std::nullopt),
+            stream_or_device_from_value(stream)));
+  });
+}
+
+static VALUE core_signbit(VALUE, VALUE a, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    return array_wrap(
+        mx::signbit(
+            array_from_ruby(a, std::nullopt),
+            stream_or_device_from_value(stream)));
+  });
+}
+
+static VALUE core_matrix_transpose(VALUE, VALUE a, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    return array_wrap(
+        mx::matrix_transpose(
+            array_from_ruby(a, std::nullopt),
+            stream_or_device_from_value(stream)));
+  });
+}
+
+static VALUE core_det(VALUE, VALUE a, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    return array_wrap(
+        mxlinalg::det(
+            array_from_ruby(a, std::nullopt),
+            stream_or_device_from_value(stream)));
+  });
+}
+
+static VALUE core_bartlett(VALUE, VALUE n, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    return array_wrap(
+        mx::bartlett(NUM2INT(n), stream_or_device_from_value(stream)));
+  });
+}
+
+static VALUE core_blackman(VALUE, VALUE n, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    return array_wrap(
+        mx::blackman(NUM2INT(n), stream_or_device_from_value(stream)));
+  });
+}
+
+static VALUE core_ones_like(VALUE, VALUE a, VALUE dtype, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    return array_wrap(
+        mx::ones_like(
+            array_unwrap(a),
+            optional_dtype_from_value(dtype).value_or(array_unwrap(a).dtype()),
+            stream_or_device_from_value(stream)));
+  });
+}
+
+static VALUE core_zeros_like(VALUE, VALUE a, VALUE dtype, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    return array_wrap(
+        mx::zeros_like(
+            array_unwrap(a),
+            optional_dtype_from_value(dtype).value_or(array_unwrap(a).dtype()),
+            stream_or_device_from_value(stream)));
+  });
+}
+
+static VALUE
+core_full_like(VALUE, VALUE a, VALUE vals, VALUE dtype, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    return array_wrap(
+        mx::full_like(
+            array_unwrap(a),
+            array_from_ruby(vals, std::nullopt),
+            optional_dtype_from_value(dtype).value_or(array_unwrap(a).dtype()),
+            stream_or_device_from_value(stream)));
+  });
+}
+
+static VALUE core_linspace(
+    VALUE,
+    VALUE start,
+    VALUE stop,
+    VALUE num,
+    VALUE dtype,
+    VALUE endpoint,
+    VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    return array_wrap(
+        mx::linspace(
+            NUM2DBL(start),
+            NUM2DBL(stop),
+            NUM2INT(num),
+            RTEST(endpoint),
+            optional_dtype_from_value(dtype).value_or(mx::float32),
+            stream_or_device_from_value(stream)));
+  });
+}
+
+static VALUE core_vecdot(VALUE, VALUE a, VALUE b, VALUE axis, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    return array_wrap(
+        mx::vecdot(
+            array_from_ruby(a, std::nullopt),
+            array_from_ruby(b, std::nullopt),
+            NUM2INT(axis),
+            stream_or_device_from_value(stream)));
+  });
+}
+
+static VALUE core_logical_xor(VALUE, VALUE a, VALUE b, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    return array_wrap(
+        mx::logical_xor(
+            array_from_ruby(a, std::nullopt),
+            array_from_ruby(b, std::nullopt),
+            stream_or_device_from_value(stream)));
+  });
+}
+
+static VALUE core_cross_entropy(VALUE, VALUE a, VALUE b, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    return array_wrap(
+        mxfast::cross_entropy(
+            array_from_ruby(a, std::nullopt),
+            array_from_ruby(b, std::nullopt),
+            stream_or_device_from_value(stream)));
+  });
+}
+
+static VALUE
+core_grouped_mm(VALUE, VALUE a, VALUE b, VALUE offsets, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    return array_wrap(
+        mx::grouped_mm(
+            array_from_ruby(a, std::nullopt),
+            array_from_ruby(b, std::nullopt),
+            array_unwrap(offsets),
+            stream_or_device_from_value(stream)));
+  });
+}
+
+static VALUE core_gather_qqmm(
+    VALUE,
+    VALUE x,
+    VALUE w,
+    VALUE scales,
+    VALUE lhs,
+    VALUE rhs,
+    VALUE group_size,
+    VALUE bits,
+    VALUE mode,
+    VALUE scale_x,
+    VALUE scale_w,
+    VALUE sorted,
+    VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    return array_wrap(
+        mx::gather_qqmm(
+            array_unwrap(x),
+            array_unwrap(w),
+            optional_array_from_value(scales),
+            optional_array_from_value(lhs),
+            optional_array_from_value(rhs),
+            optional_int(group_size),
+            optional_int(bits),
+            string_from_ruby(mode),
+            optional_array_from_value(scale_x),
+            optional_array_from_value(scale_w),
+            RTEST(sorted),
+            stream_or_device_from_value(stream)));
+  });
+}
+
+static VALUE core_gated_delta_update(
+    VALUE,
+    VALUE q,
+    VALUE k,
+    VALUE v,
+    VALUE gamma,
+    VALUE beta,
+    VALUE initial,
+    VALUE mask,
+    VALUE state_at,
+    VALUE intermediate,
+    VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    return ruby_array_of_arrays(
+        mxfast::gated_delta_update(
+            array_unwrap(q),
+            array_unwrap(k),
+            array_unwrap(v),
+            array_unwrap(gamma),
+            array_unwrap(beta),
+            optional_array_from_value(initial),
+            optional_array_from_value(mask),
+            optional_int(state_at),
+            RTEST(intermediate),
+            stream_or_device_from_value(stream)));
+  });
+}
+
+static VALUE core_unstack(VALUE, VALUE a, VALUE axis, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    return ruby_array_of_arrays(
+        mx::unstack(
+            array_from_ruby(a, std::nullopt),
+            NUM2INT(axis),
+            stream_or_device_from_value(stream)));
+  });
+}
+
+static VALUE core_vector_norm(
+    VALUE,
+    VALUE a,
+    VALUE ord,
+    VALUE axis,
+    VALUE keepdims,
+    VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    return array_wrap(
+        mxlinalg::vector_norm(
+            array_from_ruby(a, std::nullopt),
+            NUM2DBL(ord),
+            optional_axis_vector_from_value(axis),
+            RTEST(keepdims),
+            stream_or_device_from_value(stream)));
+  });
+}
+
+static VALUE core_slogdet(VALUE, VALUE a, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto [sign, logdet] = mxlinalg::slogdet(
+        array_from_ruby(a, std::nullopt), stream_or_device_from_value(stream));
+    return ruby_array_of_arrays({sign, logdet});
+  });
+}
+
+static VALUE
+core_minmax(VALUE, VALUE a, VALUE axis, VALUE keepdims, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto x = array_from_ruby(a, std::nullopt);
+    auto s = stream_or_device_from_value(stream);
+    auto axes = optional_axis_vector_from_value(axis);
+    auto result = axes ? mx::minmax(x, *axes, RTEST(keepdims), s)
+                       : mx::minmax(x, RTEST(keepdims), s);
+    return ruby_array_of_arrays({std::get<0>(result), std::get<1>(result)});
+  });
+}
+
+static VALUE
+core_count_nonzero(VALUE, VALUE a, VALUE axis, VALUE keepdims, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto x = array_from_ruby(a, std::nullopt);
+    auto s = stream_or_device_from_value(stream);
+    auto axes = optional_axis_vector_from_value(axis);
+    auto result = axes ? mx::count_nonzero(x, *axes, RTEST(keepdims), s)
+                       : mx::count_nonzero(x, RTEST(keepdims), s);
+    return array_wrap(result);
+  });
+}
+
+static VALUE core_flip(VALUE, VALUE a, VALUE axis, VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto x = array_from_ruby(a, std::nullopt);
+    auto s = stream_or_device_from_value(stream);
+    auto axes = optional_axis_vector_from_value(axis);
+    auto result = axes ? mx::flip(x, *axes, s) : mx::flip(x, s);
+    return array_wrap(result);
+  });
+}
+
+static VALUE core_searchsorted(
+    VALUE,
+    VALUE a,
+    VALUE b,
+    VALUE side,
+    VALUE sorter,
+    VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto sorted = array_from_ruby(a, std::nullopt);
+    auto values = array_from_ruby(b, std::nullopt);
+    auto direction = string_from_ruby(side);
+    auto s = stream_or_device_from_value(stream);
+    return array_wrap(
+        NIL_P(sorter)
+            ? mx::searchsorted(sorted, values, direction, s)
+            : mx::searchsorted(
+                  sorted, values, direction, array_unwrap(sorter), s));
+  });
+}
+
+static VALUE core_diff(
+    VALUE,
+    VALUE a,
+    VALUE n,
+    VALUE axis,
+    VALUE prepend,
+    VALUE append,
+    VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto s = stream_or_device_from_value(stream);
+    std::vector<mx::array> parts;
+    if (!NIL_P(prepend))
+      parts.push_back(array_unwrap(prepend));
+    parts.push_back(array_unwrap(a));
+    if (!NIL_P(append))
+      parts.push_back(array_unwrap(append));
+    int dim = NUM2INT(axis);
+    auto x = parts.size() == 1 ? parts.front() : mx::concatenate(parts, dim, s);
+    return array_wrap(mx::diff(x, NUM2INT(n), dim, s));
+  });
+}
+
+static VALUE core_unique(
+    VALUE,
+    VALUE a,
+    VALUE size,
+    VALUE index,
+    VALUE inverse,
+    VALUE counts,
+    VALUE fill,
+    VALUE stream) {
+  return with_mlx_errors([&]() -> VALUE {
+    if (NIL_P(size))
+      rb_raise(rb_eArgError, "unique requires size");
+    auto out = mx::unique(
+        array_unwrap(a),
+        NUM2INT(size),
+        RTEST(index),
+        RTEST(inverse),
+        RTEST(counts),
+        optional_array_from_value(fill),
+        stream_or_device_from_value(stream));
+    return out.size() == 1 ? array_wrap(out.front())
+                           : ruby_array_of_arrays(out);
+  });
+}
+
+static VALUE core_promote_types(VALUE, VALUE a, VALUE b) {
+  return with_mlx_errors([&]() -> VALUE {
+    return dtype_wrap(mx::promote_types(dtype_unwrap(a), dtype_unwrap(b)));
+  });
+}
+
+static VALUE core_get_memory_limit(VALUE) {
+  return with_mlx_errors(
+      [&]() -> VALUE { return SIZET2NUM(mx::get_memory_limit()); });
+}
+
+static VALUE core_get_array_buffer_size(VALUE, VALUE trees) {
+  return with_mlx_errors([&]() -> VALUE {
+    std::vector<mx::array> arrays;
+    collect_arrays_from_tree(trees, arrays);
+    return SIZET2NUM(mx::get_array_buffer_size(arrays));
+  });
+}
+
+static VALUE core_metal_is_nax_available(VALUE) {
+  return with_mlx_errors(
+      [&]() -> VALUE { return mxmetal::is_nax_available() ? Qtrue : Qfalse; });
+}
+
+static VALUE core_cuda_is_available(VALUE) {
+  return with_mlx_errors(
+      [&]() -> VALUE { return mx::cu::is_available() ? Qtrue : Qfalse; });
+}
+
+static VALUE core_cuda_get_arch_list(VALUE) {
+  return with_mlx_errors([&]() -> VALUE {
+    VALUE result = rb_ary_new();
+    for (const auto& arch : mx::cu::get_arch_list())
+      rb_ary_push(result, rb_str_new_cstr(arch.c_str()));
+    return result;
+  });
+}
+
+static VALUE core_new_thread_unsafe_stream(VALUE, VALUE device) {
+  return with_mlx_errors([&]() -> VALUE {
+    return stream_wrap(
+        mx::new_thread_unsafe_stream(device_from_object_or_type(device)));
+  });
+}
+
+static VALUE core_new_thread_local_stream(VALUE, VALUE device) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto stream =
+        mx::new_thread_local_stream(device_from_object_or_type(device));
+    auto* wrapper = new StreamWrapper();
+    wrapper->stream = stream;
+    return TypedData_Wrap_Struct(
+        cThreadLocalStream, &stream_data_type, wrapper);
+  });
+}
+
+static VALUE core_clear_streams(VALUE) {
+  return with_mlx_errors([&]() -> VALUE {
+    // Stream destruction can block until outstanding work has finished.
+    std::exception_ptr error;
+    auto clear_without_gvl = [](void* data) -> void* {
+      try {
+        mx::clear_streams();
+      } catch (...) {
+        *static_cast<std::exception_ptr*>(data) = std::current_exception();
+      }
+      return nullptr;
+    };
+    rb_thread_call_without_gvl(clear_without_gvl, &error, RUBY_UBF_IO, nullptr);
+    rethrow_captured_exception(error);
+    return Qnil;
+  });
+}
+
+static VALUE core_get_printoptions(VALUE) {
+  return with_mlx_errors([&]() -> VALUE {
+    return INT2NUM(mx::get_global_formatter().format_options.precision);
+  });
+}
+
+static VALUE core_set_printoptions(VALUE, VALUE precision) {
+  return with_mlx_errors([&]() -> VALUE {
+    mx::set_printoptions({NUM2INT(precision)});
+    return Qnil;
+  });
+}
+
+static VALUE core_config_get(VALUE, VALUE name, VALUE fallback) {
+  return with_mlx_errors([&]() -> VALUE {
+    return INT2NUM(
+        mx::config::get(string_from_ruby(name).c_str(), NUM2INT(fallback)));
+  });
+}
+
+static VALUE core_config_update(VALUE, VALUE name, VALUE value) {
+  return with_mlx_errors([&]() -> VALUE {
+    mx::config::update(string_from_ruby(name).c_str(), NUM2INT(value));
+    return Qnil;
+  });
+}
+
+// A manually entered configuration must be destroyed on its own thread.
+// Initialize MLX's thread-local list before this registry so that remaining
+// scopes are destroyed before that list on thread exit.
+static auto& manual_config_scopes() {
+  using Scopes =
+      std::unordered_map<uint64_t, std::unique_ptr<mx::config::ScopedUpdate>>;
+  thread_local Scopes scopes = [] {
+    mx::config::ScopedUpdate initialize(mx::config::ConfigDict{});
+    return Scopes{};
+  }();
+  return scopes;
+}
+
+static VALUE core_finish_config_scope(VALUE, VALUE token) {
+  auto& scopes = manual_config_scopes();
+  if (!scopes.erase(NUM2ULL(token)))
+    rb_raise(rb_eRuntimeError, "No configuration scope on this thread");
+  return Qnil;
+}
+
+static VALUE core_config_scoped_update(VALUE, VALUE configs) {
+  int state = 0;
+  VALUE result = Qnil;
+  try {
+    mx::config::ConfigDict values;
+    Check_Type(configs, T_ARRAY);
+    for (long i = 0; i < RARRAY_LEN(configs); ++i) {
+      VALUE pair = rb_ary_entry(configs, i);
+      Check_Type(pair, T_ARRAY);
+      values.emplace_back(
+          string_from_ruby(rb_ary_entry(pair, 0)),
+          NUM2INT(rb_ary_entry(pair, 1)));
+    }
+    if (!rb_block_given_p()) {
+      thread_local uint64_t next_token = 0;
+      auto token = ++next_token;
+      manual_config_scopes().emplace(
+          token, std::make_unique<mx::config::ScopedUpdate>(std::move(values)));
+      return ULL2NUM(token);
+    }
+    auto scope = mx::config::scoped_update(std::move(values));
+    result = rb_protect(core_stream_yield, Qnil, &state);
+  } catch (const std::exception& error) {
+    raise_std_exception(error);
+  }
+  if (state)
+    rb_jump_tag(state);
+  return result;
+}
+
+// Distributed layers use different collectives in their forward and backward
+// passes.
+static VALUE core_gather_shards(VALUE, VALUE input, VALUE group) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto g = group_unwrap(group);
+    const bool native = has_native_sum_scatter(group);
+    auto gather = mx::custom_vjp(
+        [g](const mx::Args& args) {
+          return mx::Args{mxdist::all_gather(args[0], g)};
+        },
+        [g, native](
+            const mx::Args&, const mx::Args& cotangents, const mx::Args&) {
+          auto local = reduce_scatter(cotangents[0], g, native);
+          return mx::Args{
+              mx::divide(local, mx::array(g.size(), local.dtype()))};
+        });
+    return array_wrap(gather({array_unwrap(input)}).front());
+  });
+}
+
+static VALUE core_sum_gradients(VALUE, VALUE input, VALUE group) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto g = group_unwrap(group);
+    auto identity = mx::custom_vjp(
+        [](const mx::Args& args) { return args; },
+        [g](const mx::Args&, const mx::Args& cotangents, const mx::Args&) {
+          return mx::Args{mxdist::all_sum(cotangents[0], g)};
+        });
+    return array_wrap(identity({array_unwrap(input)}).front());
+  });
+}
+
+static VALUE array_bytes(VALUE self) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto data = mx::contiguous(array_unwrap(self), false, mx::Device::cpu);
+    data.eval();
+    if (!data.nbytes())
+      return rb_str_new("", 0);
+    return rb_str_new(
+        reinterpret_cast<const char*>(data.data<char>()), data.nbytes());
+  });
+}
+
+// A Ruby IO::Buffer is linear. Pack views into C order if necessary and
+// retain an independent descriptor for the lifetime of the external buffer.
+// Locking prevents #transfer or #resize from separating the pointer from
+// its owner. Ruby keeps a slice's root buffer alive and validates it on use.
+static ID buffer_owner_id() {
+  static const ID id = rb_intern("__mlx_buffer_owner__");
+  return id;
+}
+
+// A Metal allocation can be released by an MLX worker without the Ruby VM
+// lock. Defer the unlock and removal of the GC root to a Ruby safe point.
+struct BufferLease {
+  VALUE object;
+  BufferLease* next = nullptr;
+  static inline std::atomic<BufferLease*> pending{nullptr};
+
+  static void drain(void*) {
+    auto* lease = pending.exchange(nullptr);
+    while (lease) {
+      rb_io_buffer_try_unlock(lease->object);
+      rb_gc_unregister_address(&lease->object);
+      auto* next = lease->next;
+      delete lease;
+      lease = next;
+    }
+  }
+
+  static std::optional<mx::array> share(VALUE value, void* data, int size) {
+    static const auto job = rb_postponed_job_preregister(0, drain, nullptr);
+    if (job == POSTPONED_JOB_HANDLE_INVALID)
+      return std::nullopt;
+
+    auto buffer = mx::allocator::make_buffer(data, size);
+    if (!buffer.ptr())
+      return std::nullopt;
+
+    auto* lease = new BufferLease{value};
+    rb_io_buffer_lock(value);
+    rb_gc_register_address(&lease->object);
+    auto release = [lease](mx::allocator::Buffer b) {
+      mx::allocator::release(b);
+      lease->next = pending.load();
+      while (!pending.compare_exchange_weak(lease->next, lease)) {
+      }
+      rb_postponed_job_trigger(job);
+    };
+    return mx::array(mx::allocator::Data(buffer, release), {size}, mx::uint8);
+  }
+};
+
+static mx::array byte_array_from_ruby(
+    VALUE value,
+    const std::optional<mx::Dtype>& dtype,
+    VALUE copy) {
+  if (copy != Qnil && copy != Qtrue && copy != Qfalse)
+    rb_raise(rb_eArgError, "copy must be true, false or nil");
+
+  const void* data;
+  size_t size;
+  bool string = RB_TYPE_P(value, T_STRING);
+  if (string) {
+    data = RSTRING_PTR(value);
+    size = RSTRING_LEN(value);
+  } else {
+    rb_io_buffer_get_bytes_for_reading(value, &data, &size);
+  }
+  if (size > std::numeric_limits<int>::max())
+    rb_raise(rb_eArgError, "Byte buffer exceeds the MLX dimension limit");
+  auto count = static_cast<int>(size);
+  auto type = dtype.value_or(mx::uint8);
+
+  if (!string && type == mx::uint8 && copy != Qtrue) {
+    // An exported buffer holds a snapshot even if its Ruby array has since
+    // been reassigned. Keep the MLX allocation independently of the buffer.
+    VALUE owner = rb_ivar_get(value, buffer_owner_id());
+    if (!NIL_P(owner) && rb_ary_entry(owner, 2) == value) {
+      auto source = array_unwrap(rb_ary_entry(owner, 1));
+      if (source.nbytes() == size && (!size || data == source.data<char>())) {
+        mx::array result({count}, type, nullptr, {});
+        result.copy_shared_buffer(source, {1}, {true, true, true}, size);
+        result.set_status(mx::array::Status::available);
+        return result;
+      }
+    }
+    // Only the root of a Ruby-owned allocation can be locked reliably.
+    // A slice's parent or an external string could still be resized.
+    if (size && mxmetal::is_available()) {
+      void* ptr;
+      size_t length;
+      auto flags = rb_io_buffer_get_bytes(value, &ptr, &length);
+      // Ruby 4.1 replaced the lock bit with a reference count on Storage.
+#if RUBY_IO_BUFFER_VERSION >= 4
+      bool lockable = rb_obj_is_kind_of(value, rb_cIOBufferStorage);
+#else
+      bool lockable = !(flags & RB_IO_BUFFER_LOCKED);
+#endif
+      if (lockable && (flags & (RB_IO_BUFFER_INTERNAL | RB_IO_BUFFER_MAPPED))) {
+        if (auto shared = BufferLease::share(value, ptr, count))
+          return *shared;
+      }
+    }
+  }
+  if (copy == Qfalse)
+    rb_raise(rb_eArgError, "Cannot import this byte buffer without a copy");
+  static const uint8_t empty = 0;
+  auto* bytes = size ? static_cast<const uint8_t*>(data) : &empty;
+  return mx::array(bytes, {count}, type);
+}
+
+static VALUE core_buffer_array(VALUE, VALUE value, VALUE dtype, VALUE copy) {
+  return with_mlx_errors([&]() -> VALUE {
+    return array_wrap(
+        byte_array_from_ruby(value, optional_dtype_from_value(dtype), copy));
+  });
+}
+
+static VALUE array_buffer(VALUE self, VALUE writable) {
+  if (RTEST(writable))
+    rb_check_frozen(self);
+  return with_mlx_errors([&]() -> VALUE {
+    auto data = array_unwrap(self);
+    if (RTEST(writable)) {
+      // Existing lazy operations may already reference the old storage.
+      // Use copy-on-write, just as []= replaces an array descriptor.
+      data = mx::astype(data, data.dtype(), true, mx::Device::cpu);
+    }
+    data = mx::contiguous(data, false, mx::Device::cpu);
+    data.eval();
+    int flags = RB_IO_BUFFER_EXTERNAL |
+        (RTEST(writable) ? 0 : RB_IO_BUFFER_READONLY);
+#if RUBY_IO_BUFFER_VERSION >= 4
+    auto new_locked = rb_io_buffer_new_locked;
+#else
+    auto new_locked = rb_io_buffer_new;
+    flags |= RB_IO_BUFFER_LOCKED;
+#endif
+    static char empty;
+    VALUE buffer = new_locked(
+        data.nbytes() ? data.data<char>() : &empty,
+        data.nbytes(),
+        static_cast<rb_io_buffer_flags>(flags));
+    VALUE owner = rb_ary_new_from_args(3, self, array_wrap(data), buffer);
+    rb_ivar_set(buffer, buffer_owner_id(), owner);
+    if (RTEST(writable)) {
+      ArrayWrapper* wrapper = nullptr;
+      TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
+      wrapper->array = std::move(data);
+    }
+    return buffer;
+  });
+}
+
+static VALUE array_release_buffer(VALUE self, VALUE buffer) {
+  VALUE owner = rb_ivar_get(buffer, buffer_owner_id());
+  if (NIL_P(owner) || rb_ary_entry(owner, 0) != self ||
+      rb_ary_entry(owner, 2) != buffer)
+    rb_raise(rb_eArgError, "Expected a buffer exported from this array");
+#if RUBY_IO_BUFFER_VERSION >= 4
+  // free_locked aborts the VM if a slice or an IO operation has a second
+  // lock. Drop just our lock and restore it if the storage is still busy.
+  rb_io_buffer_unlock(buffer);
+  int state = 0;
+  rb_protect(rb_io_buffer_free, buffer, &state);
+  if (state) {
+    rb_io_buffer_lock(buffer);
+    rb_jump_tag(state);
+  }
+#else
+  rb_io_buffer_free_locked(buffer);
+#endif
+  // The buffer itself may be frozen. Clear the private lease in place.
+  rb_ary_clear(owner);
+  return Qnil;
+}
+
+static VALUE array_marshal_load(VALUE self, VALUE state) {
+  rb_check_frozen(self);
+  Check_Type(state, T_ARRAY);
+  if (RARRAY_LEN(state) != 3)
+    rb_raise(rb_eArgError, "Expected [shape, dtype, bytes]");
+  VALUE bytes = rb_ary_entry(state, 2);
+  Check_Type(bytes, T_STRING);
+  auto dtype = dtype_from_symbol(rb_ary_entry(state, 1));
+  ArrayWrapper* wrapper = nullptr;
+  TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
+  return with_mlx_errors([&]() -> VALUE {
+    auto shape = shape_from_ruby(rb_ary_entry(state, 0));
+    // Check non-zero extents even for empty arrays so that shape strides
+    // cannot overflow when MLX constructs the descriptor.
+    int64_t size = dtype.size();
+    bool empty = false;
+    for (auto dim : shape) {
+      if (!dim) {
+        empty = true;
+      } else {
+        if (size > std::numeric_limits<int64_t>::max() / dim)
+          throw std::invalid_argument("Array shape overflows storage size");
+        size *= dim;
+      }
+    }
+    if (empty)
+      size = 0;
+    if (RSTRING_LEN(bytes) != size)
+      throw std::invalid_argument(
+          "Array byte length does not match shape and dtype");
+    auto result = mx::array(std::move(shape), dtype, nullptr, {});
+    result.set_data(mx::allocator::malloc(size));
+    if (size)
+      std::memcpy(result.data<char>(), RSTRING_PTR(bytes), size);
+    result.set_status(mx::array::Status::available);
+    wrapper->array = std::move(result);
+    return self;
+  });
+}
+
+static VALUE array_format(VALUE self) {
+  return with_mlx_errors([&]() -> VALUE {
+    std::ostringstream out;
+    out << array_unwrap(self);
+    return rb_utf8_str_new_cstr(out.str().c_str());
+  });
+}
+
+template <class T>
+static T* export_dlpack(VALUE capsule) {
+  auto klass = rb_const_get(mCore, rb_intern("DLPackCapsule"));
+  if (!rb_obj_is_kind_of(capsule, klass))
+    rb_raise(rb_eTypeError, "Expected MLX::Core::DLPackCapsule");
+  auto device = rb_funcall(capsule, rb_intern("device"), 0);
+  Check_Type(device, T_ARRAY);
+  int type = NUM2INT(rb_ary_entry(device, 0));
+  int index = NUM2INT(rb_ary_entry(device, 1));
+  if (type != kDLCPU && !(type == kDLMetal && mx::metal::is_available()))
+    rb_raise(rb_eArgError, "Unsupported DLPack device");
+  bool copied = RTEST(rb_funcall(capsule, rb_intern("copied"), 0));
+  auto value = rb_funcall(capsule, rb_intern("array"), 0);
+  try {
+    auto* result = new mlx_ruby::dlpack::Export<T>(
+        array_unwrap(value), {static_cast<DLDeviceType>(type), index}, copied);
+    return &result->tensor;
+  } catch (const std::exception& error) {
+    raise_std_exception(error);
+    return nullptr;
+  }
+}
+
+extern "C" DLManagedTensor* mlx_rb_dlpack_export(VALUE capsule) {
+  return export_dlpack<DLManagedTensor>(capsule);
+}
+
+extern "C" DLManagedTensorVersioned* mlx_rb_dlpack_export_versioned(
+    VALUE capsule) {
+  return export_dlpack<DLManagedTensorVersioned>(capsule);
+}
+
+extern "C" VALUE mlx_rb_dlpack_import(DLManagedTensor* tensor, VALUE copy) {
+  return with_mlx_errors(
+      [&] { return array_wrap(mlx_ruby::dlpack::consume(tensor, copy)); });
+}
+
+extern "C" VALUE mlx_rb_dlpack_import_versioned(
+    DLManagedTensorVersioned* tensor,
+    VALUE copy) {
+  return with_mlx_errors(
+      [&] { return array_wrap(mlx_ruby::dlpack::consume(tensor, copy)); });
+}
+
+static VALUE array_same_descriptor(VALUE self, VALUE other) {
+  return array_unwrap(self).id() == array_unwrap(other).id() ? Qtrue : Qfalse;
+}
+
+static VALUE core_copy(VALUE, VALUE input) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto a = array_unwrap(input);
+    return array_wrap(mx::astype(a, a.dtype(), true));
+  });
+}
+
+static VALUE array_gather(VALUE self, VALUE indices, VALUE axes) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto a = array_unwrap(self);
+    auto dims = int_vector_from_ruby(axes);
+    mx::Shape sizes = a.shape();
+    for (int dim : dims) {
+      if (dim < 0 || dim >= static_cast<int>(sizes.size()) || !sizes[dim])
+        rb_raise(rb_eIndexError, "invalid gather axis");
+      sizes[dim] = 1;
+    }
+    return array_wrap(
+        mx::gather(a, array_vector_from_ruby(indices), dims, sizes));
+  });
+}
+
+static VALUE array_slice_reduce(
+    VALUE self,
+    VALUE operation,
+    VALUE update,
+    VALUE starts,
+    VALUE stops,
+    VALUE steps) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto a = array_unwrap(self);
+    auto values = array_unwrap(update);
+    auto start = slice_vector(starts);
+    auto stop = slice_vector(stops);
+    auto strides = slice_vector(steps);
+    auto op = string_from_ruby(operation);
+    if (op == "add" || op == "subtract")
+      return array_wrap(
+          mx::slice_update_add(
+              a,
+              op == "add" ? values : mx::negative(values),
+              start,
+              stop,
+              strides));
+    if (op == "multiply" || op == "divide")
+      return array_wrap(
+          mx::slice_update_prod(
+              a,
+              op == "multiply" ? values : mx::reciprocal(values),
+              start,
+              stop,
+              strides));
+    if (op == "maximum")
+      return array_wrap(mx::slice_update_max(a, values, start, stop, strides));
+    if (op == "minimum")
+      return array_wrap(mx::slice_update_min(a, values, start, stop, strides));
+    throw std::invalid_argument("Unknown slice reduction");
+  });
+}
+
+static VALUE array_scatter(
+    VALUE self,
+    VALUE indices,
+    VALUE axes,
+    VALUE values,
+    VALUE operation) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto a = array_unwrap(self);
+    auto idx = array_vector_from_ruby(indices);
+    auto dims = int_vector_from_ruby(axes);
+    auto updates = array_unwrap(values);
+    auto op = string_from_ruby(operation);
+    if (op == "add" || op == "subtract")
+      return array_wrap(
+          mx::scatter_add(
+              a, idx, op == "add" ? updates : mx::negative(updates), dims));
+    if (op == "multiply" || op == "divide")
+      return array_wrap(
+          mx::scatter_prod(
+              a,
+              idx,
+              op == "multiply" ? updates : mx::reciprocal(updates),
+              dims));
+    if (op == "maximum")
+      return array_wrap(mx::scatter_max(a, idx, updates, dims));
+    if (op == "minimum")
+      return array_wrap(mx::scatter_min(a, idx, updates, dims));
+    return array_wrap(mx::scatter(a, idx, updates, dims));
+  });
+}
+
+static VALUE array_masked_scatter(VALUE self, VALUE mask, VALUE values) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto a = array_unwrap(self);
+    return array_wrap(
+        mx::masked_scatter(
+            a, array_unwrap(mask), array_from_ruby(values, a.dtype())));
+  });
+}
+
+static VALUE array_replace(VALUE self, VALUE other) {
+  rb_check_frozen(self);
+  ArrayWrapper* wrapper = nullptr;
+  TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
+  wrapper->array = array_unwrap(other);
+  return self;
+}
+
 extern "C" void Init_native(void) {
   mMLX = rb_define_module("MLX");
   mNative = rb_define_module_under(mMLX, "Native");
@@ -7667,6 +9291,111 @@ extern "C" void Init_native(void) {
 
   mCore = rb_define_module_under(mMLX, "Core");
   init_onnx_native_bindings(mMLX);
+  rb_gc_register_mark_object(TypedData_Wrap_Struct(
+      rb_cObject, &transform_roots_type, &transform_roots));
+  rb_define_singleton_method(
+      mNative, "custom_apply", RUBY_METHOD_FUNC(native_custom_apply), 2);
+  rb_define_singleton_method(mCore, "hfft", RUBY_METHOD_FUNC(core_hfft), 5);
+  rb_define_singleton_method(mCore, "ihfft", RUBY_METHOD_FUNC(core_ihfft), 5);
+  rb_define_singleton_method(
+      mCore, "fftfreq", RUBY_METHOD_FUNC(core_fftfreq), 4);
+  rb_define_singleton_method(
+      mCore, "rfftfreq", RUBY_METHOD_FUNC(core_rfftfreq), 4);
+  rb_define_singleton_method(mCore, "stft", RUBY_METHOD_FUNC(core_stft), 10);
+  rb_define_singleton_method(mCore, "istft", RUBY_METHOD_FUNC(core_istft), 10);
+  rb_define_singleton_method(mCore, "trunc", RUBY_METHOD_FUNC(core_trunc), 2);
+  rb_define_singleton_method(
+      mCore, "positive", RUBY_METHOD_FUNC(core_positive), 2);
+  rb_define_singleton_method(
+      mCore, "signbit", RUBY_METHOD_FUNC(core_signbit), 2);
+  rb_define_singleton_method(
+      mCore, "matrix_transpose", RUBY_METHOD_FUNC(core_matrix_transpose), 2);
+  rb_define_singleton_method(mCore, "det", RUBY_METHOD_FUNC(core_det), 2);
+  rb_define_singleton_method(
+      mCore, "bartlett", RUBY_METHOD_FUNC(core_bartlett), 2);
+  rb_define_singleton_method(
+      mCore, "blackman", RUBY_METHOD_FUNC(core_blackman), 2);
+  rb_define_singleton_method(
+      mCore, "full_like", RUBY_METHOD_FUNC(core_full_like), 4);
+  rb_define_singleton_method(mCore, "vecdot", RUBY_METHOD_FUNC(core_vecdot), 4);
+  rb_define_singleton_method(
+      mCore, "logical_xor", RUBY_METHOD_FUNC(core_logical_xor), 3);
+  rb_define_singleton_method(
+      mCore, "cross_entropy", RUBY_METHOD_FUNC(core_cross_entropy), 3);
+  rb_define_singleton_method(
+      mCore, "grouped_mm", RUBY_METHOD_FUNC(core_grouped_mm), 4);
+  rb_define_singleton_method(
+      mCore, "gather_qqmm", RUBY_METHOD_FUNC(core_gather_qqmm), 12);
+  rb_define_singleton_method(
+      mCore,
+      "gated_delta_update",
+      RUBY_METHOD_FUNC(core_gated_delta_update),
+      10);
+  rb_define_singleton_method(
+      mCore, "unstack", RUBY_METHOD_FUNC(core_unstack), 3);
+  rb_define_singleton_method(
+      mCore, "vector_norm", RUBY_METHOD_FUNC(core_vector_norm), 5);
+  rb_define_singleton_method(
+      mCore, "slogdet", RUBY_METHOD_FUNC(core_slogdet), 2);
+  rb_define_singleton_method(mCore, "minmax", RUBY_METHOD_FUNC(core_minmax), 4);
+  rb_define_singleton_method(
+      mCore, "count_nonzero", RUBY_METHOD_FUNC(core_count_nonzero), 4);
+  rb_define_singleton_method(mCore, "flip", RUBY_METHOD_FUNC(core_flip), 3);
+  rb_define_singleton_method(
+      mCore, "searchsorted", RUBY_METHOD_FUNC(core_searchsorted), 5);
+  rb_define_singleton_method(mCore, "diff", RUBY_METHOD_FUNC(core_diff), 6);
+  rb_define_singleton_method(mCore, "unique", RUBY_METHOD_FUNC(core_unique), 7);
+  rb_define_singleton_method(
+      mCore, "promote_types", RUBY_METHOD_FUNC(core_promote_types), 2);
+  rb_define_singleton_method(
+      mCore, "get_memory_limit", RUBY_METHOD_FUNC(core_get_memory_limit), 0);
+  rb_define_singleton_method(
+      mCore,
+      "get_array_buffer_size",
+      RUBY_METHOD_FUNC(core_get_array_buffer_size),
+      -2);
+  rb_define_singleton_method(
+      mCore,
+      "metal_is_nax_available",
+      RUBY_METHOD_FUNC(core_metal_is_nax_available),
+      0);
+  rb_define_singleton_method(
+      mCore, "cuda_is_available", RUBY_METHOD_FUNC(core_cuda_is_available), 0);
+  rb_define_singleton_method(
+      mCore,
+      "cuda_get_arch_list",
+      RUBY_METHOD_FUNC(core_cuda_get_arch_list),
+      0);
+  rb_define_singleton_method(
+      mCore,
+      "new_thread_unsafe_stream",
+      RUBY_METHOD_FUNC(core_new_thread_unsafe_stream),
+      1);
+  rb_define_singleton_method(
+      mCore,
+      "new_thread_local_stream",
+      RUBY_METHOD_FUNC(core_new_thread_local_stream),
+      1);
+  rb_define_singleton_method(
+      mCore, "clear_streams", RUBY_METHOD_FUNC(core_clear_streams), 0);
+  rb_define_singleton_method(
+      mCore, "get_printoptions", RUBY_METHOD_FUNC(core_get_printoptions), 0);
+  rb_define_singleton_method(
+      mCore, "set_printoptions", RUBY_METHOD_FUNC(core_set_printoptions), 1);
+  rb_define_private_method(
+      rb_singleton_class(mCore),
+      "finish_config_scope",
+      RUBY_METHOD_FUNC(core_finish_config_scope),
+      1);
+  rb_define_singleton_method(
+      mCore, "config_get", RUBY_METHOD_FUNC(core_config_get), 2);
+  rb_define_singleton_method(
+      mCore, "config_update", RUBY_METHOD_FUNC(core_config_update), 2);
+  rb_define_singleton_method(
+      mCore,
+      "config_scoped_update",
+      RUBY_METHOD_FUNC(core_config_scoped_update),
+      1);
   rb_define_singleton_method(mCore, "version", RUBY_METHOD_FUNC(core_version), 0);
 
   rb_define_singleton_method(mCore, "get_active_memory", RUBY_METHOD_FUNC(core_get_active_memory), 0);
@@ -7684,6 +9413,10 @@ extern "C" void Init_native(void) {
   rb_define_singleton_method(
       mCore, "distributed_is_available", RUBY_METHOD_FUNC(core_distributed_is_available), -1);
   rb_define_singleton_method(mCore, "init", RUBY_METHOD_FUNC(core_init), -1);
+  rb_define_singleton_method(
+      mCore, "gather_shards", RUBY_METHOD_FUNC(core_gather_shards), 2);
+  rb_define_singleton_method(
+      mCore, "sum_gradients", RUBY_METHOD_FUNC(core_sum_gradients), 2);
   rb_define_singleton_method(mCore, "all_sum", RUBY_METHOD_FUNC(core_all_sum), -1);
   rb_define_singleton_method(mCore, "all_max", RUBY_METHOD_FUNC(core_all_max), -1);
   rb_define_singleton_method(mCore, "all_min", RUBY_METHOD_FUNC(core_all_min), -1);
@@ -7700,18 +9433,45 @@ extern "C" void Init_native(void) {
   rb_define_method(cArray, "size", RUBY_METHOD_FUNC(array_size), 0);
   rb_define_method(cArray, "shape", RUBY_METHOD_FUNC(array_shape), 0);
   rb_define_method(cArray, "dtype", RUBY_METHOD_FUNC(array_dtype), 0);
+  rb_define_method(cArray, "__bytes__", RUBY_METHOD_FUNC(array_bytes), 0);
+  rb_define_private_method(
+      rb_singleton_class(mCore),
+      "native_buffer_array",
+      RUBY_METHOD_FUNC(core_buffer_array),
+      3);
+  rb_define_private_method(
+      cArray, "native_buffer", RUBY_METHOD_FUNC(array_buffer), 1);
+  rb_define_method(
+      cArray, "__release_buffer__", RUBY_METHOD_FUNC(array_release_buffer), 1);
+  rb_define_method(
+      cArray, "marshal_load", RUBY_METHOD_FUNC(array_marshal_load), 1);
+  rb_define_method(cArray, "to_s", RUBY_METHOD_FUNC(array_format), 0);
+  rb_define_singleton_method(mCore, "copy", RUBY_METHOD_FUNC(core_copy), 1);
   rb_define_method(cArray, "item", RUBY_METHOD_FUNC(array_item), 0);
   rb_define_method(cArray, "to_a", RUBY_METHOD_FUNC(array_to_a), 0);
+  rb_define_private_method(
+      cArray, "scalar_operand", RUBY_METHOD_FUNC(array_scalar_operand), 1);
   rb_define_method(cArray, "+", RUBY_METHOD_FUNC(array_add), 1);
   rb_define_method(cArray, "-", RUBY_METHOD_FUNC(array_subtract), 1);
   rb_define_method(cArray, "*", RUBY_METHOD_FUNC(array_multiply), 1);
   rb_define_method(cArray, "/", RUBY_METHOD_FUNC(array_divide), 1);
-  rb_define_method(cArray, "[]", RUBY_METHOD_FUNC(array_aref), 1);
-  rb_define_method(cArray, "to_s", RUBY_METHOD_FUNC(array_to_s), 0);
+  rb_define_private_method(
+      cArray, "index_first", RUBY_METHOD_FUNC(array_aref), 1);
+  rb_define_private_method(
+      cArray, "gather_indices", RUBY_METHOD_FUNC(array_gather), 2);
+  rb_define_private_method(
+      cArray, "scatter_indices", RUBY_METHOD_FUNC(array_scatter), 4);
+  rb_define_private_method(
+      cArray, "slice_reduce", RUBY_METHOD_FUNC(array_slice_reduce), 5);
+  rb_define_private_method(
+      cArray, "masked_scatter", RUBY_METHOD_FUNC(array_masked_scatter), 2);
+  rb_define_private_method(
+      cArray, "same_descriptor?", RUBY_METHOD_FUNC(array_same_descriptor), 1);
+  rb_define_private_method(
+      cArray, "replace_array", RUBY_METHOD_FUNC(array_replace), 1);
   rb_define_method(cArray, "inspect", RUBY_METHOD_FUNC(array_to_s), 0);
 
   rb_define_singleton_method(mCore, "array", RUBY_METHOD_FUNC(core_array), -1);
-  rb_define_singleton_method(mCore, "asarray", RUBY_METHOD_FUNC(core_array), -1);
   rb_define_singleton_method(mCore, "broadcast_shapes", RUBY_METHOD_FUNC(core_broadcast_shapes), -1);
   rb_define_singleton_method(mCore, "add", RUBY_METHOD_FUNC(core_add), 2);
   rb_define_singleton_method(mCore, "subtract", RUBY_METHOD_FUNC(core_subtract), 2);
@@ -7768,8 +9528,6 @@ extern "C" void Init_native(void) {
   rb_define_singleton_method(mCore, "load", RUBY_METHOD_FUNC(core_load), -1);
   rb_define_singleton_method(mCore, "save_safetensors", RUBY_METHOD_FUNC(core_save_safetensors), -1);
   rb_define_singleton_method(mCore, "save_gguf", RUBY_METHOD_FUNC(core_save_gguf), -1);
-  rb_define_singleton_method(mCore, "savez", RUBY_METHOD_FUNC(core_savez), -1);
-  rb_define_singleton_method(mCore, "savez_compressed", RUBY_METHOD_FUNC(core_savez_compressed), -1);
   rb_define_singleton_method(mCore, "inner", RUBY_METHOD_FUNC(core_inner), 2);
   rb_define_singleton_method(mCore, "outer", RUBY_METHOD_FUNC(core_outer), 2);
   rb_define_singleton_method(mCore, "tensordot", RUBY_METHOD_FUNC(core_tensordot), -1);
@@ -7896,18 +9654,18 @@ extern "C" void Init_native(void) {
   rb_define_singleton_method(mCore, "laplace", RUBY_METHOD_FUNC(core_laplace), -1);
   rb_define_singleton_method(mCore, "permutation", RUBY_METHOD_FUNC(core_permutation), -1);
   rb_define_singleton_method(mCore, "multivariate_normal", RUBY_METHOD_FUNC(core_multivariate_normal), -1);
-  rb_define_singleton_method(mCore, "fft", RUBY_METHOD_FUNC(core_fft), -1);
-  rb_define_singleton_method(mCore, "ifft", RUBY_METHOD_FUNC(core_ifft), -1);
-  rb_define_singleton_method(mCore, "fft2", RUBY_METHOD_FUNC(core_fft2), -1);
-  rb_define_singleton_method(mCore, "ifft2", RUBY_METHOD_FUNC(core_ifft2), -1);
-  rb_define_singleton_method(mCore, "fftn", RUBY_METHOD_FUNC(core_fftn), -1);
-  rb_define_singleton_method(mCore, "ifftn", RUBY_METHOD_FUNC(core_ifftn), -1);
-  rb_define_singleton_method(mCore, "rfft", RUBY_METHOD_FUNC(core_rfft), -1);
-  rb_define_singleton_method(mCore, "irfft", RUBY_METHOD_FUNC(core_irfft), -1);
-  rb_define_singleton_method(mCore, "rfft2", RUBY_METHOD_FUNC(core_rfft2), -1);
-  rb_define_singleton_method(mCore, "irfft2", RUBY_METHOD_FUNC(core_irfft2), -1);
-  rb_define_singleton_method(mCore, "rfftn", RUBY_METHOD_FUNC(core_rfftn), -1);
-  rb_define_singleton_method(mCore, "irfftn", RUBY_METHOD_FUNC(core_irfftn), -1);
+  rb_define_singleton_method(mCore, "fft", RUBY_METHOD_FUNC(core_fft), 5);
+  rb_define_singleton_method(mCore, "ifft", RUBY_METHOD_FUNC(core_ifft), 5);
+  rb_define_singleton_method(mCore, "fft2", RUBY_METHOD_FUNC(core_fft2), 5);
+  rb_define_singleton_method(mCore, "ifft2", RUBY_METHOD_FUNC(core_ifft2), 5);
+  rb_define_singleton_method(mCore, "fftn", RUBY_METHOD_FUNC(core_fftn), 5);
+  rb_define_singleton_method(mCore, "ifftn", RUBY_METHOD_FUNC(core_ifftn), 5);
+  rb_define_singleton_method(mCore, "rfft", RUBY_METHOD_FUNC(core_rfft), 5);
+  rb_define_singleton_method(mCore, "irfft", RUBY_METHOD_FUNC(core_irfft), 5);
+  rb_define_singleton_method(mCore, "rfft2", RUBY_METHOD_FUNC(core_rfft2), 5);
+  rb_define_singleton_method(mCore, "irfft2", RUBY_METHOD_FUNC(core_irfft2), 5);
+  rb_define_singleton_method(mCore, "rfftn", RUBY_METHOD_FUNC(core_rfftn), 5);
+  rb_define_singleton_method(mCore, "irfftn", RUBY_METHOD_FUNC(core_irfftn), 5);
   rb_define_singleton_method(mCore, "fftshift", RUBY_METHOD_FUNC(core_fftshift), -1);
   rb_define_singleton_method(mCore, "ifftshift", RUBY_METHOD_FUNC(core_ifftshift), -1);
   rb_define_singleton_method(mCore, "norm", RUBY_METHOD_FUNC(core_norm), -1);
@@ -7936,12 +9694,15 @@ extern "C" void Init_native(void) {
       RUBY_METHOD_FUNC(core_scaled_dot_product_attention),
       -1);
   rb_define_singleton_method(mCore, "arange", RUBY_METHOD_FUNC(core_arange), -1);
-  rb_define_singleton_method(mCore, "linspace", RUBY_METHOD_FUNC(core_linspace), -1);
+  rb_define_singleton_method(
+      mCore, "linspace", RUBY_METHOD_FUNC(core_linspace), 6);
   rb_define_singleton_method(mCore, "zeros", RUBY_METHOD_FUNC(core_zeros), -1);
   rb_define_singleton_method(mCore, "ones", RUBY_METHOD_FUNC(core_ones), -1);
   rb_define_singleton_method(mCore, "full", RUBY_METHOD_FUNC(core_full), -1);
-  rb_define_singleton_method(mCore, "zeros_like", RUBY_METHOD_FUNC(core_zeros_like), 1);
-  rb_define_singleton_method(mCore, "ones_like", RUBY_METHOD_FUNC(core_ones_like), 1);
+  rb_define_singleton_method(
+      mCore, "zeros_like", RUBY_METHOD_FUNC(core_zeros_like), 3);
+  rb_define_singleton_method(
+      mCore, "ones_like", RUBY_METHOD_FUNC(core_ones_like), 3);
   rb_define_singleton_method(mCore, "eye", RUBY_METHOD_FUNC(core_eye), -1);
   rb_define_singleton_method(mCore, "identity", RUBY_METHOD_FUNC(core_identity), -1);
   rb_define_singleton_method(mCore, "hanning", RUBY_METHOD_FUNC(core_hanning), -1);
@@ -7949,7 +9710,7 @@ extern "C" void Init_native(void) {
   rb_define_singleton_method(mCore, "tri", RUBY_METHOD_FUNC(core_tri), -1);
   rb_define_singleton_method(mCore, "tril", RUBY_METHOD_FUNC(core_tril), -1);
   rb_define_singleton_method(mCore, "triu", RUBY_METHOD_FUNC(core_triu), -1);
-  rb_define_singleton_method(mCore, "astype", RUBY_METHOD_FUNC(core_astype), 2);
+  rb_define_singleton_method(mCore, "astype", RUBY_METHOD_FUNC(core_astype), 3);
 
   cDtype = rb_define_class_under(mCore, "Dtype", rb_cObject);
   rb_define_alloc_func(cDtype, dtype_alloc);
@@ -8021,6 +9782,9 @@ extern "C" void Init_native(void) {
   rb_define_method(cGroup, "inspect", RUBY_METHOD_FUNC(group_to_s), 0);
 
   cStream = rb_define_class_under(mCore, "Stream", rb_cObject);
+  cThreadLocalStream =
+      rb_define_class_under(mCore, "ThreadLocalStream", cStream);
+  rb_undef_alloc_func(cThreadLocalStream);
   rb_define_alloc_func(cStream, stream_alloc);
   rb_define_method(cStream, "initialize", RUBY_METHOD_FUNC(stream_initialize), -1);
   rb_define_method(cStream, "index", RUBY_METHOD_FUNC(stream_index), 0);
@@ -8063,7 +9827,8 @@ extern "C" void Init_native(void) {
   rb_define_singleton_method(mCore, "value_and_grad", RUBY_METHOD_FUNC(core_value_and_grad), -1);
   rb_define_singleton_method(mCore, "vmap", RUBY_METHOD_FUNC(core_vmap), -1);
   rb_define_singleton_method(mCore, "export_function", RUBY_METHOD_FUNC(core_export_function), -1);
-  rb_define_singleton_method(mCore, "import_function", RUBY_METHOD_FUNC(core_import_function), 1);
+  rb_define_singleton_method(
+      mCore, "import_function", RUBY_METHOD_FUNC(core_import_function), 2);
   rb_define_singleton_method(mCore, "exporter", RUBY_METHOD_FUNC(core_exporter), -1);
   rb_define_singleton_method(mCore, "export_to_dot", RUBY_METHOD_FUNC(core_export_to_dot), -1);
   rb_define_singleton_method(mCore, "metal_kernel", RUBY_METHOD_FUNC(core_metal_kernel), -1);

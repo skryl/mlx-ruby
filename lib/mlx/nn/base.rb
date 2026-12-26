@@ -1,23 +1,127 @@
 # frozen_string_literal: true
 
 require "set"
+require_relative "../arguments"
 
 module MLX
   module NN
     class Module
       def initialize
         @training = true
-        @no_grad = Set.new
+        @_no_grad = Set.new
         @state = {}
+      end
+
+      attr_reader :training
+
+      # A dynamic writer must never replace the live state hash, training
+      # mode or freeze mask with a parameter of the same name.
+      READ_ONLY_WRITERS = %i[state= training= _no_grad=].freeze
+      private_constant :READ_ONLY_WRITERS
+
+      # Python's Module is a dict. Keep Ruby's live state hash, and expose
+      # the same filters both on the class and on individual layers.
+      module Filters
+        def is_module(value)
+          value.is_a?(Module)
+        end
+
+        def valid_child_filter(module_obj, key, value)
+          is_module(value) || value.is_a?(Hash) || value.is_a?(Array)
+        end
+
+        def valid_parameter_filter(module_obj, key, value)
+          (valid_child_filter(module_obj, key, value) || value.is_a?(MLX::Core::Array)) &&
+            !key.to_s.start_with?("_")
+        end
+
+        def trainable_parameter_filter(module_obj, key, value)
+          valid_parameter_filter(module_obj, key, value) && !module_obj.__send__(:no_grad).include?(key.to_s)
+        end
+      end
+      Arguments.adapt_instance_methods(Filters, :is_module, :valid_child_filter, :valid_parameter_filter,
+                                       :trainable_parameter_filter)
+      include Filters
+      extend Filters
+      private_constant :Filters
+
+      def [](key)
+        @state[key.to_s]
+      end
+
+      def []=(key, value)
+        @state[key.to_s] = value
       end
 
       def state
         @state
       end
 
+      def each(&block)
+        return enum_for(:each) unless block
+
+        @state.each(&block)
+        self
+      end
+
+      def key?(key)
+        @state.key?(key.to_s)
+      end
+
+      def keys
+        @state.fetch("keys") { @state.keys }
+      end
+
+      def values
+        @state.fetch("values") { @state.values }
+      end
+
+      def items
+        @state.fetch("items") { @state.to_a }
+      end
+
+      def get(key, default = nil)
+        @state.fetch(key.to_s, default)
+      end
+
+      def setdefault(key, default = nil)
+        @state.fetch(key.to_s) { self[key] = default }
+      end
+
+      def pop(key, *default)
+        raise ArgumentError, "expected at most one default" if default.size > 1
+
+        @state.delete(key.to_s) do
+          raise KeyError, "key not found: #{key}" if default.empty?
+
+          default.first
+        end
+      end
+
+      def popitem
+        key = @state.keys.last
+        raise KeyError, "module is empty" if key.nil?
+
+        [key, @state.delete(key)]
+      end
+
+      def clear
+        @state.clear
+        self
+      end
+
+      def copy
+        @state.dup
+      end
+      alias to_h copy
+
+      def self.fromkeys(keys, value = nil)
+        new.tap { |mod| keys.each { |key| mod[key] = value } }
+      end
+
       def load_weights(file_or_weights, strict: true)
         weights = file_or_weights
-        if weights.is_a?(String)
+        if weights.is_a?(String) || weights.respond_to?(:to_path)
           loaded = MLX::Core.load(weights)
           weights = loaded.to_a
         elsif weights.is_a?(Hash)
@@ -55,13 +159,11 @@ module MLX
       end
 
       def save_weights(file)
+        file = File.path(file)
         params_dict = MLX::Utils.tree_flatten(parameters, destination: {})
 
         if file.end_with?(".npz")
-          kwargs = params_dict.each_with_object({}) do |(k, v), out|
-            out[k.to_sym] = v
-          end
-          MLX::Core.savez(file, **kwargs)
+          MLX::Core.savez(file, **params_dict)
         elsif file.end_with?(".safetensors")
           MLX::Core.save_safetensors(file, params_dict)
         else
@@ -112,10 +214,10 @@ module MLX
         self
       end
 
-      def apply(fn = nil, &block)
-        callback = fn || block
+      def apply(map_fn = nil, filter_fn: nil, &block)
+        callback = map_fn || block
         if callback
-          update(filter_and_map(method(:valid_parameter_filter), callback))
+          update(filter_and_map(filter_fn || method(:valid_parameter_filter), callback))
         end
         self
       end
@@ -125,15 +227,15 @@ module MLX
         self
       end
 
-      def apply_to_modules(fn = nil, &block)
-        callback = fn || block
+      def apply_to_modules(apply_fn = nil, &block)
+        callback = apply_fn || block
         return self unless callback
 
         module_stack = [["", self]]
         until module_stack.empty?
           prefix, mod = module_stack.pop
           callback.call(prefix, mod)
-          MLX::Utils.tree_flatten(mod.children).each do |path, child|
+          MLX::Utils.tree_flatten(mod.children, is_leaf: Module.method(:is_module)).each do |path, child|
             next unless child.is_a?(Module)
 
             child_prefix = prefix.empty? ? path : "#{prefix}.#{path}"
@@ -144,6 +246,10 @@ module MLX
       end
 
       def freeze(recurse: true, keys: nil, strict: false)
+        if strict && recurse && keys
+          validate_recursive_keys(keys)
+          strict = false
+        end
         freeze_impl = lambda do |_name, mod|
           local_keys = keys
           if local_keys.nil?
@@ -171,6 +277,10 @@ module MLX
       end
 
       def unfreeze(recurse: true, keys: nil, strict: false)
+        if strict && recurse && keys
+          validate_recursive_keys(keys)
+          strict = false
+        end
         unfreeze_impl = lambda do |_name, mod|
           if keys.nil?
             mod.__send__(:no_grad).clear
@@ -190,27 +300,34 @@ module MLX
 
       def train(mode = true)
         @training = !!mode
+        MLX::Utils.tree_flatten(children, is_leaf: Module.method(:is_module)).each do |_, child|
+          child.train(mode) if child.is_a?(Module)
+        end
         self
       end
 
       def eval
-        @training = false
-        self
+        train(false)
       end
 
-      def set_dtype(*_args, **_kwargs)
-        self
+      def set_dtype(dtype, predicate: ->(type) { MLX::Core.issubdtype(type, MLX::Core.floating) }, &block)
+        predicate = block if block
+        apply { |x| !predicate || predicate.call(x.dtype) ? x.astype(dtype) : x }
       end
 
       def method_missing(name, *args, &block)
+        return super if READ_ONLY_WRITERS.include?(name)
+
         method_name = name.to_s
-        if method_name.end_with?("=")
+        if method_name.match?(/\A[[:alpha:]_]\w*=\z/) && args.size == 1
           key = method_name[0...-1]
           return assign_member(key, args.first)
         end
 
         if args.empty? && block.nil?
           return @state[method_name] if @state.key?(method_name)
+
+          return super unless method_name.match?(/\A[[:alpha:]_]\w*\z/)
 
           ivar = :"@#{method_name}"
           return instance_variable_get(ivar) if instance_variable_defined?(ivar)
@@ -220,9 +337,12 @@ module MLX
       end
 
       def respond_to_missing?(name, include_private = false)
+        return super if READ_ONLY_WRITERS.include?(name)
+
         method_name = name.to_s
-        return true if method_name.end_with?("=")
+        return true if method_name.match?(/\A[[:alpha:]_]\w*=\z/)
         return true if @state.key?(method_name)
+        return super unless method_name.match?(/\A[[:alpha:]_]\w*\z/)
 
         ivar = :"@#{method_name}"
         return true if instance_variable_defined?(ivar)
@@ -236,7 +356,9 @@ module MLX
 
       private
 
-      attr_reader :no_grad
+      def no_grad
+        @_no_grad
+      end
 
       def assign_member(key, value)
         if storable_member?(value)
@@ -251,23 +373,12 @@ module MLX
       end
 
       def storable_member?(value)
-        value.is_a?(MLX::Core::Array) || value.is_a?(Hash) || value.is_a?(Array) || value.is_a?(Module)
+        value.is_a?(MLX::Core::Array) || value.is_a?(Hash) || value.is_a?(Array) ||
+          value.is_a?(Struct) || value.is_a?(Data) || value.is_a?(Module)
       end
 
-      def valid_child_filter(_module, _key, value)
-        value.is_a?(Module) || value.is_a?(Hash) || value.is_a?(Array)
-      end
-
-      def valid_parameter_filter(_module, key, value)
-        (value.is_a?(Module) || value.is_a?(Hash) || value.is_a?(Array) || value.is_a?(MLX::Core::Array)) &&
-          !key.to_s.start_with?("_")
-      end
-
-      def trainable_parameter_filter(module_obj, key, value)
-        valid_parameter_filter(module_obj, key, value) && !module_obj.no_grad.include?(key.to_s)
-      end
-
-      def filter_and_map(filter_fn, map_fn = nil, is_leaf_fn: nil)
+      def filter_and_map(filter_fn, map_fn = nil, is_leaf_fn: nil, &block)
+        map_fn ||= block
         map_fn ||= lambda { |x| x }
         is_leaf_fn ||= lambda do |_module, _key, value|
           !(value.is_a?(Module) || value.is_a?(Hash) || value.is_a?(Array))
@@ -301,6 +412,15 @@ module MLX
           end
         else
           raise RuntimeError, "Unexpected leaf found while traversing the module"
+        end
+      end
+
+      public :filter_and_map
+
+      def validate_recursive_keys(keys)
+        members = modules.flat_map { |mod| mod.state.keys }
+        Array(keys).each do |key|
+          raise KeyError, "Module doesn't contain member #{key}." unless members.include?(key.to_s)
         end
       end
 

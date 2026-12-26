@@ -1,6 +1,6 @@
 [submodule "mlx"]
 	path = submodules/mlx
-	url = https://github.com/skryl/mlx
+	url = https://github.com/ml-explore/mlx.git
 [submodule "mlx-ruby-examples"]
 	path = submodules/mlx-ruby-examples
 	url = https://github.com/skryl/mlx-ruby-examples

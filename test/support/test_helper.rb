@@ -10,7 +10,7 @@ require "fileutils"
 
 default_ruby_root = File.expand_path("../..", __dir__)
 RUBY_ROOT = File.expand_path(ENV.fetch("MLX_TEST_RUBY_ROOT", default_ruby_root))
-default_repo_root = File.expand_path("..", RUBY_ROOT)
+default_repo_root = File.directory?(File.join(RUBY_ROOT, "submodules", "mlx")) ? RUBY_ROOT : File.expand_path("..", RUBY_ROOT)
 REPO_ROOT = File.expand_path(ENV.fetch("MLX_TEST_REPO_ROOT", default_repo_root))
 
 require_relative "native_build"

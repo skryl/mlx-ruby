@@ -522,294 +522,84 @@ the :class:`Primitive`.
 Building and Binding
 --------------------
 
-Let's look at the overall directory structure first.
-
-| extensions
-| ├── axpby
-| │   ├── axpby.cpp
-| │   ├── axpby.h
-| │   └── axpby.metal
-| ├── mlx_sample_extensions
-| │   └── __init__.py
-| ├── bindings.cpp
-| ├── CMakeLists.txt
-| └── setup.py
-
-* ``extensions/axpby/`` defines the C++ extension library
-* ``extensions/mlx_sample_extensions`` sets out the structure for the
-  associated Ruby package
-* ``extensions/bindings.cpp`` provides Ruby bindings for our operation
-* ``extensions/CMakeLists.txt`` holds CMake rules to build the library and
-  Ruby bindings
-* ``extensions/setup.py`` holds the ```` rules to build and install
-  the Ruby package
+The Ruby C++ bridge gives an extension access to the same lazy graph as
+the Ruby caller. The runnable example in ``examples/extensions/axpby``
+builds the operation from MLX multiplication and addition, which already
+define gradient and vectorization rules. To use the custom primitive above,
+replace the expression in ``wrap_array`` with the call to your C++ operation
+and add its implementation to the CMake target.
 
 Binding to Ruby
-^^^^^^^^^^^^^^^^^^
+^^^^^^^^^^^^^^^
 
-We use nanobind_ to build a Ruby API for the C++ library. Since bindings for
-components such as :class:`mlx.core.array`, :class:`mlx.core.stream`, etc. are
-already provided, adding our :meth:`axpby` is simple.
+Include ``<mlx_ruby/array.hpp>`` and load ``mlx`` before the extension.
+Call the bridge functions with the Ruby GVL held. ``unwrap_array``
+returns a C++ array handle and ``wrap_array`` creates a Ruby
+``MLX::Core::Array``. Neither conversion evaluates the graph. Pass
+Ruby scalar arguments through the appropriate Ruby C API conversions
+before constructing local C++ objects.
 
-.. code-block:: C++
+.. literalinclude:: ../../../examples/extensions/axpby/axpby.cpp
+   :language: cpp
 
-   NB_MODULE(_ext, m) {
-        m.doc() = "Sample extension for MLX";
+Configuring CMake
+^^^^^^^^^^^^^^^^^
 
-        m.def(
-            "axpby",
-            &axpby,
-            "x"_a,
-            "y"_a,
-            "alpha"_a,
-            "beta"_a,
-            nb::kw_only(),
-            "stream"_a = nb::none(),
-            R"(
-                Scale and sum two vectors element-wise
-                ``z = alpha * x + beta * y``
+Use the MLX installation built by the gem. The builder sets ``MLX_DIR``,
+``Ruby_INCLUDE_DIRS``, ``Ruby_EXTENSION_SUFFIX``, and
+``MLX_RUBY_INCLUDE_DIR``. The output filename must match the C
+initialization function. For this example Ruby looks for ``Init_axpby``.
 
-                Follows numpy style broadcasting between ``x`` and ``y``
-                Inputs are upcasted to floats if needed
+.. literalinclude:: ../../../examples/extensions/axpby/CMakeLists.txt
+   :language: cmake
 
-                Args:
-                    x (array): Input array.
-                    y (array): Input array.
-                    alpha (float): Scaling factor for ``x``.
-                    beta (float): Scaling factor for ``y``.
+Building and calling the extension
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-                Returns:
-                    array: ``alpha * x + beta * y``
-            )");
-    }
+Run these commands from the repository root after building MLX Ruby.
+The first command writes the extension to ``build/axpby`` with the
+platform's shared library suffix. The second checks the result and its
+derivative with respect to the first input.
 
-Most of the complexity in the above example comes from additional bells and
-whistles such as the literal names and doc-strings.
+.. code-block:: shell
 
-.. warning::
+   ruby -Ilib -rmlx -e '
+     ext = MLX::Extension::CMakeExtension.new("axpby", "examples/extensions/axpby")
+     MLX::Extension::CMakeBuild.new([ext], output_dir: "build").run
+   '
+   ruby -Ilib -Ibuild -rmlx -raxpby -e '
+     mx = MLX::Core
+     x = mx.ones([2, 3])
+     y = mx.ones_like(x)
+     f = ->(a) { Axpby.call(a, y, 4.0, 2.0).sum }
+     raise unless f.call(x).item == 36
+     raise unless mx.array_equal(mx.grad(f).call(x), mx.full(x.shape, 4.0))
+   '
 
-    :mod:`mlx.core` must be imported before importing
-    :mod:`mlx_sample_extensions` as defined by the nanobind module above to
-    ensure that the casters for :mod:`mlx.core` components like
-    :class:`mlx.core.array` are available.
+To generate RBS signatures, install the ``rbs`` gem and use
+``MLX::Extension::BuildExtension`` in place of ``CMakeBuild``.
+The builder loads the extension in a child interpreter. Pass
+``generate_stubs: false`` to disable signature generation.
 
-.. _Building with CMake:
+Building Metal libraries
+^^^^^^^^^^^^^^^^^^^^^^^^
 
-Building with CMake
-^^^^^^^^^^^^^^^^^^^^
-
-Building the C++ extension library only requires that you ``find_package(MLX
-CONFIG)`` and then link it to your library.
-
-.. code-block:: cmake
-
-    # Add library
-    add_library(mlx_ext)
-
-    # Add sources
-    target_sources(
-        mlx_ext
-        PUBLIC
-        ${CMAKE_CURRENT_LIST_DIR}/axpby/axpby.cpp
-    )
-
-    # Add include headers
-    target_include_directories(
-        mlx_ext PUBLIC ${CMAKE_CURRENT_LIST_DIR}
-    )
-
-    # Link to mlx
-    target_link_libraries(mlx_ext PUBLIC mlx)
-
-We also need to build the attached Metal library. For convenience, we provide a
-:meth:`mlx_build_metallib` function that builds a ``.metallib`` target given
-sources, headers, destinations, etc. (defined in ``cmake/extension.cmake`` and
-automatically imported with MLX package).
-
-Here is what that looks like in practice:
-
-.. code-block:: cmake
-
-    # Build metallib
-    if(MLX_BUILD_METAL)
-
-    mlx_build_metallib(
-        TARGET mlx_ext_metallib
-        TITLE mlx_ext
-        SOURCES ${CMAKE_CURRENT_LIST_DIR}/axpby/axpby.metal
-        INCLUDE_DIRS ${PROJECT_SOURCE_DIR} ${MLX_INCLUDE_DIRS}
-        OUTPUT_DIRECTORY ${CMAKE_LIBRARY_OUTPUT_DIRECTORY}
-    )
-
-    add_dependencies(
-        mlx_ext
-        mlx_ext_metallib
-    )
-
-    endif()
-
-Finally, we build the nanobind_ bindings
-
-.. code-block:: cmake
-
-    nanobind_add_module(
-      _ext
-      NB_STATIC STABLE_ABI LTO NOMINSIZE
-      NB_DOMAIN mlx
-      ${CMAKE_CURRENT_LIST_DIR}/bindings.cpp
-    )
-    target_link_libraries(_ext PRIVATE mlx_ext)
-
-    if(BUILD_SHARED_LIBS)
-      target_link_options(_ext PRIVATE -Wl,-rpath,@loader_path)
-    endif()
-
-Building with ``bundler``
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-
-Once we have set out the CMake build rules as described above, we can add a
-Ruby-native extension package using a normal gem build flow.
+On macOS, ``MLX::Extension::MetalExtension`` accepts C++ host files
+and Metal sources. Use ``MetalLibrary`` to group kernels into separate
+libraries, each with its own flags and deployment target. The host code
+is responsible for loading the resulting ``.metallib`` file.
 
 .. code-block:: ruby
 
-  # Example: wire a compiled Ruby extension under ext/.
-  # The extension module name and setup details are provided by that extension's
-  # own extconf.rb and gemspec.
-
-  # Example:
-  #   cd /path/to/extension
-  #   ruby extconf.rb
-  #   bundle exec rake
-
-.. note::
-    We treat ``extensions/mlx_sample_extensions`` as the package directory
-    even though it only contains a ``__init__.py`` to ensure the following:
-
-    * :mod:`mlx.core` must be imported before importing :mod:`_ext`
-    * The C++ extension library and the metal library are co-located with the ruby
-      bindings and copied together if the package is installed
-
-To build the package, first install the build dependencies with ``bundle install``.
-You can then build for development using ``bundle exec rake`` (in ``extensions/``).
-
-This results in the directory structure:
-
-| extensions
-| ├── mlx_sample_extensions
-| │   ├── __init__.py
-| │   ├── libmlx_ext.dylib # C++ extension library
-| │   ├── mlx_ext.metallib # Metal library
-| │   └── _ext.cpython-3x-darwin.so # Ruby Binding
-| ...
-
-When you try to install using the command ``gem install .`` (in
-``extensions/``), the package will be installed with the same structure as
-``extensions/mlx_sample_extensions`` and the C++ and Metal library will be
-copied along with the Ruby binding since they are specified as
-``package_data``.
-
-Usage
------
-
-After installing the extension as described above, you should be able to simply
-import the Ruby package and play with it as you would any other MLX operation.
-
-Let's look at a simple script and its results:
-
-.. code-block:: ruby
-
-    require "mlx"
-    mx = MLX::Core
-    # axpby(...) comes from the local extension module built in this example.
-    # For a self-contained script, fall back to the pure-Ruby equivalent.
-    axpby = ->(x, y, alpha, beta) { x * alpha + y * beta }
-
-    a = mx.ones([3, 4])
-    b = mx.ones([3, 4])
-    c = axpby.call(a, b, 4.0, 2.0)
-
-    puts "c shape: #{c.shape}"
-    puts "c dtype: #{c.dtype}"
-    expected = mx.full(c.shape, 6.0, c.dtype)
-    puts "c is correct: #{mx.allclose(c, expected)}"
-
-Output:
-
-.. code-block::
-
-    c shape: [3, 4]
-    c dtype: float32
-    c is correct: true
-
-Results
-^^^^^^^
-
-Let's run a quick benchmark and see how our new ``axpby`` operation compares
-with the naive :meth:`simple_axpby` we first defined.
-
-.. code-block:: ruby
-
-    require "mlx"
-    require "benchmark"
-    mx = MLX::Core
-    # Replace this with your extension's loader/setup:
-    # require "mlx_sample_extensions"
-    # axpby = MLXSampleExtensions.method(:axpby)
-
-    def simple_axpby(x, y, alpha, beta)
-      x * alpha + y * beta
-    end
-
-    m = 512
-    n = 512
-
-    x = mx.random_uniform([m, n], -1.0, 1.0, mx.float32)
-    y = mx.random_uniform([m, n], -1.0, 1.0, mx.float32)
-    alpha = 4.0
-    beta = 2.0
-
-    mx.eval(x, y)
-
-    bench = lambda do |f|
-      # Warm up
-      2.times do
-        z = f.call(x, y, alpha, beta)
-        mx.eval(z)
-      end
-
-      elapsed = Benchmark.realtime do
-        20.times do
-          z = f.call(x, y, alpha, beta)
-          mx.eval(z)
-        end
-      end
-      1000.0 * elapsed / 20.0
-    end
-
-    axpby = method(:simple_axpby) unless defined?(axpby)
-
-    simple_time = bench.call(method(:simple_axpby))
-    custom_time = bench.call(axpby)
-
-    puts format("Simple axpby: %.3f ms | Custom axpby: %.3f ms", simple_time, custom_time)
-
-The results are ``Simple axpby: 1.559 ms | Custom axpby: 0.774 ms``. We see
-modest improvements right away!
-
-This operation is now good to be used to build other operations, in
-:class:`mlx.nn.Module` calls, and also as a part of graph transformations like
-:meth:`grad`.
-
-Scripts
--------
-
-.. admonition:: Download the code
-
-   The full example code is available in `mlx <https://github.com/ml-explore/mlx/tree/main/examples/extensions/>`_.
+   require "mlx"
+   ext = MLX::Extension
+   kernels = ext::MetalLibrary.new("ops", ["axpby.metal"])
+   project = ext::MetalExtension.new("axpby", ["axpby.cpp"], metal_libraries: [kernels])
+   builder = ext::BuildExtension.new([project], output_dir: "build", generate_stubs: false)
+   # With the source files and Metal toolchain in place, call builder.run.
 
 .. _Accelerate: https://developer.apple.com/documentation/accelerate/blas?language=objc
 .. _Metal: https://developer.apple.com/documentation/metal?language=objc
 .. _Metal-cpp: https://developer.apple.com/metal/cpp/
 .. _`Metal Specification`: https://developer.apple.com/metal/Metal-Shading-Language-Specification.pdf
 .. _`Metal Example`: https://developer.apple.com/documentation/metal/performing_calculations_on_a_gpu?language=objc
-.. _nanobind: https://nanobind.readthedocs.io/en/latest/

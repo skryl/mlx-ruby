@@ -31,19 +31,11 @@ class Phase248MemoryControlAccountingParityTest < Minitest::Test
     assert_operator previous_limit, :>=, 1_000_000
     assert_equal old_memory_limit, MLX::Core.set_memory_limit(old_memory_limit)
 
-    b = MLX::Core.zeros([4096], MLX::Core.float32)
-    MLX::Core.eval(b)
-    MLX::Core.synchronize
-    active = MLX::Core.get_active_memory
+    active, both, released, peak = measure_allocations
     assert_operator active, :>=, 4096 * 4
-
-    c = MLX::Core.zeros([4096], MLX::Core.float32)
-    MLX::Core.eval(c)
-    c = nil
-    GC.start
-    MLX::Core.synchronize
-    assert_equal active, MLX::Core.get_active_memory
-    assert_operator MLX::Core.get_peak_memory, :>=, 4096 * 8
+    assert_operator both, :>=, active + 4096 * 4
+    assert_equal active, released
+    assert_operator peak, :>=, both
 
     MLX::Core.clear_cache
     assert_equal 0, MLX::Core.get_cache_memory
@@ -77,5 +69,38 @@ class Phase248MemoryControlAccountingParityTest < Minitest::Test
     final_mem = MLX::Core.get_active_memory
     assert_operator final_mem, :>=, 0
     assert_operator final_mem, :<=, init_mem
+  end
+
+  private
+
+  # MLX tracks active bytes across the whole process. A GC in the middle of
+  # this measurement can otherwise release arrays left by unrelated tests.
+  def measure_allocations
+    env = { "DEVICE" => "cpu", "MLX_DEFAULT_DEVICE" => "cpu" }
+    cmd = [RbConfig.ruby, "-I", File.join(RUBY_ROOT, "lib"), "-e"]
+    stdout, stderr, status = Open3.capture3(env, *cmd, <<~'RUBY')
+      require "json"
+      require "mlx"
+      mx = MLX::Core
+      mx.set_default_device(mx.cpu)
+      retained = mx.zeros([4096], mx.float32)
+      mx.eval(retained)
+      mx.synchronize
+      GC.start
+      mx.reset_peak_memory
+      active = mx.get_active_memory
+
+      temporary = mx.zeros([4096], mx.float32)
+      mx.eval(temporary)
+      mx.synchronize
+      both = mx.get_active_memory
+      temporary = nil
+      GC.start
+      mx.synchronize
+      puts JSON.generate([active, both, mx.get_active_memory, mx.get_peak_memory])
+      mx.eval(retained) # Keep the first buffer live through the last reading.
+    RUBY
+    assert status.success?, stderr
+    JSON.parse(stdout)
   end
 end

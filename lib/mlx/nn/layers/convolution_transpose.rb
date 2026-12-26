@@ -3,6 +3,8 @@
 module MLX
   module NN
     class ConvTranspose1d < Module
+      attr_accessor :stride, :padding, :dilation, :output_padding
+
       def initialize(
         in_channels,
         out_channels,
@@ -32,6 +34,8 @@ module MLX
     end
 
     class ConvTranspose2d < Module
+      attr_accessor :stride, :padding, :dilation, :output_padding
+
       def initialize(
         in_channels,
         out_channels,
@@ -72,6 +76,8 @@ module MLX
     end
 
     class ConvTranspose3d < Module
+      attr_accessor :stride, :padding, :dilation, :output_padding
+
       def initialize(
         in_channels,
         out_channels,

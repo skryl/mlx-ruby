@@ -3,13 +3,10 @@
 Tree Utils
 ==========
 
-In MLX we consider a ruby tree to be an arbitrarily nested collection of
-dictionaries, lists and tuples without cycles. Functions in this module that
-return ruby trees will be using the default ruby ``dict``, ``list`` and
-``tuple`` but they can usually process objects that inherit from any of these.
-
-.. note::
-   Dictionaries should have keys that are valid ruby identifiers.
+MLX trees can contain nested Ruby arrays, hashes, records and modules.
+Use ``MLX::Utils`` to map over leaves, combine matching trees, or
+convert nested values to and from dotted paths. Keys containing a dot
+are interpreted as nested paths by ``tree_unflatten``.
 
 .. currentmodule:: mlx.utils
 
@@ -21,3 +18,4 @@ return ruby trees will be using the default ruby ``dict``, ``list`` and
    tree_map
    tree_map_with_path
    tree_reduce
+   tree_merge

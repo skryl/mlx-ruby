@@ -1,0 +1,20 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "optparse"
+require "mlx/version"
+require "mlx/extension"
+
+options = OptionParser.new do |parser|
+  parser.banner = "Usage: mlx [--version] [--cmake-dir]"
+  parser.on("--version", "Print the MLX version") { puts MLX::VERSION }
+  parser.on("--cmake-dir", "Print the bundled MLX CMake module directory") { puts MLX::Extension::CMakeBuild.cmake_dir }
+end
+
+begin
+  options.parse!(ARGV)
+  raise OptionParser::InvalidArgument, ARGV.join(" ") unless ARGV.empty?
+rescue OptionParser::ParseError => e
+  $stderr.puts e.message, options
+  exit 2
+end

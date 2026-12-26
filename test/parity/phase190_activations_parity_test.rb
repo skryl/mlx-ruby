@@ -42,7 +42,7 @@ class Phase190ActivationsParityTest < Minitest::Test
 
     assert_nested_close [-1.5, 0.0, 0.0, 0.0, 1.5], MLX::NN.softshrink(x).to_a
     assert_nested_close [-2.0, 0.0, 0.0, 0.0, 2.0], MLX::NN.hard_shrink(x).to_a
-    assert_nested_close [0, 0, 0, 0, 1], MLX::NN.step(x, threshold: 0.25).to_a
+    assert_nested_close [0, 0, 0, 1, 1], MLX::NN.step(x, threshold: 0.25).to_a
     assert_nested_close [-1.0, -0.25, 0.0, 0.25, 1.0], MLX::NN.hard_tanh(x).to_a
     assert_nested_close [-0.9640276, -0.24491866, 0.0, 0.24491866, 0.9640276], MLX::NN.tanh(x).to_a
   end

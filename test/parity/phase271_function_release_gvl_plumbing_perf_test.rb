@@ -22,7 +22,7 @@ class Phase271FunctionReleaseGvlPlumbingPerfTest < Minitest::Test
 
     compile_segment = source[/static VALUE core_compile\(.*?^}\n/m]
     refute_nil compile_segment
-    assert_match(/function_wrap_vector\(std::move\(compiled\), refs, true\)/, compile_segment)
+    assert_match(/function_wrap_vector\(std::move\(compiled\), refs\)/, compile_segment)
 
     import_segment = source[/static VALUE core_import_function\(.*?^}\n/m]
     refute_nil import_segment

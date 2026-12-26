@@ -14,28 +14,27 @@ class Phase70CudaKernelSurfaceTest < Minitest::Test
   end
 
   def test_cuda_kernel_no_longer_not_implemented
-    begin
-      kernel = MLX::Core.cuda_kernel(
-        "add_one",
-        ["inp"],
-        ["out"],
-        "int elem = blockIdx.x * blockDim.x + threadIdx.x; if (elem < out_size) { out[elem] = inp[elem] + (T)1; }"
+    mx = MLX::Core
+    x = mx.array([1.0, 2.0, 3.0, 4.0])
+    run = lambda do |expr|
+      kernel = mx::Fast.cuda_kernel(
+        name: "arithmetic", input_names: ["inp"], output_names: ["out"],
+        source: "int i = blockIdx.x * blockDim.x + threadIdx.x; out[i] = inp[i] #{expr};"
       )
-      assert_instance_of MLX::Core::Kernel, kernel
+      assert_instance_of mx::Kernel, kernel
+      kernel.call(
+        inputs: [x], output_shapes: [x.shape], output_dtypes: [x.dtype],
+        grid: [4, 1, 1], threadgroup: [4, 1, 1], stream: mx.gpu
+      ).first.to_a
+    end
 
-      x = MLX::Core.array([1.0, 2.0, 3.0, 4.0], MLX::Core.float32)
-      assert_raises(RuntimeError) do
-        kernel.call(
-          inputs: [x],
-          output_shapes: [[4]],
-          output_dtypes: [MLX::Core.float32],
-          grid: [1, 1, 1],
-          threadgroup: [64, 1, 1],
-          template: [["T", MLX::Core.float32]]
-        )
-      end
-    rescue RuntimeError => e
-      assert_match(/cuda|CUDA|not available|backend/i, e.message)
+    if mx::Cuda.is_available && mx.device_count(:gpu).positive?
+      # Two different sources with the same name exercise the CUDA module cache.
+      assert_equal [2.0, 3.0, 4.0, 5.0], run.call("+ 1.0f")
+      assert_equal [2.0, 4.0, 6.0, 8.0], run.call("* 2.0f")
+    else
+      error = assert_raises(RuntimeError) { run.call("+ 1.0f") }
+      assert_match(/cuda|gpu|backend/i, error.message)
     end
   end
 end

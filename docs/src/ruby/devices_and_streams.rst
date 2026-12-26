@@ -19,3 +19,10 @@ Devices and Streams
    synchronize
    device_count
    device_info
+   ThreadLocalStream
+   clear_streams
+   is_available
+   new_thread_local_stream
+   new_thread_unsafe_stream
+   DeviceType
+   StreamContext

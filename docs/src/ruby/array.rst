@@ -63,3 +63,4 @@ Array
     array.T
     array.var
     array.view
+    array.mT

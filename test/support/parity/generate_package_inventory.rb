@@ -81,6 +81,8 @@ def map_python_file_to_ruby(rel)
   return nil if rel == "_stub_patterns.txt"
   return nil if rel == "_reprlib_fix.py"
 
+  return "core/array_api.rb" if rel == "__array_api_info.py"
+
   mapped = rel.dup
   mapped = mapped.sub(%r{\A_distributed_utils/}, "distributed_utils/")
   mapped = "nn.rb" if mapped == "nn/__init__.py"

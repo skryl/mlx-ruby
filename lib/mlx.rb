@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "rbconfig"
 require_relative "mlx/version"
 
 module MLX
@@ -12,13 +13,13 @@ module MLX
   @native_available = false
 
   begin
-    require_relative "../ext/mlx/native"
+    # Local builds live under ext/. Installed gems use RubyGems' extension
+    # load path, even when it no longer copies the binary into lib/.
+    local_native = File.expand_path("../ext/mlx/native.#{RbConfig::CONFIG.fetch('DLEXT')}", __dir__)
+    require(File.file?(local_native) ? local_native : "mlx/native")
   rescue LoadError
-    begin
-      require "mlx/native"
-    rescue LoadError
-      nil
-    end
+    # Documentation generation can load the Ruby API before compilation.
+    nil
   end
 
   @native_available = defined?(MLX::Native) &&
@@ -26,6 +27,7 @@ module MLX
       MLX::Native.loaded?
 end
 
+require_relative "mlx/arguments"
 require_relative "mlx/core"
 
 if MLX.native_available? &&
@@ -38,12 +40,12 @@ if MLX.native_available? &&
     target_device = case requested_device
                     when "cpu"
                       MLX::Core.cpu
-                    when "gpu", "metal"
-                      if MLX::Core.respond_to?(:metal_is_available) && MLX::Core.metal_is_available
-                        MLX::Core.gpu
-                      else
-                        MLX::Core.cpu
-                      end
+                    when "gpu"
+                      MLX::Core.is_available(MLX::Core.gpu) ? MLX::Core.gpu : MLX::Core.cpu
+                    when "metal"
+                      MLX::Core.metal_is_available ? MLX::Core.gpu : MLX::Core.cpu
+                    when "cuda"
+                      MLX::Core.cuda_is_available ? MLX::Core.gpu : MLX::Core.cpu
                     else
                       MLX::Core.cpu
                     end

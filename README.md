@@ -32,24 +32,91 @@ This repository packages:
 - Neural-network layers, losses, initialization, and optimizers.
 - Ruby DSL model/training primitives (`train_step`, trainer, checkpoints,
   data pipelines, experiments).
-- Device-aware execution (`cpu`/`gpu`, including Metal-backed GPU on Apple
-  silicon when available).
+- CPU, Metal on Apple silicon, and CUDA on supported Linux hosts.
 - Graph IR validation, ONNX export, and WebGPU browser harness generation.
 - Extensive parity testing (op-level, model fixture, browser harness, and
   examples-submodule coverage).
+
+## MLX 0.33.0 compatibility
+
+The gem builds against [MLX v0.33.0](https://github.com/ml-explore/mlx/tree/v0.33.0).
+The Python reference package in `requirements.txt` uses the same version.
+Python is optional for core array and NN operations.
+
+- Array operations accept Ruby keywords such as `axis:`, `keepdims:`, `dtype:`
+  and `stream:`. Existing positional forms remain available. Python submodules
+  map to Ruby constants such as `MLX::Core::FFT`, `MLX::Core::Linalg`,
+  `MLX::Core::Fast` and `MLX::Core::Random`.
+- `allclose` and `array_equal` return Ruby booleans by default. Use
+  `as_array: true` to keep the scalar result in a lazy or compiled graph.
+- Supply an explicit `key:` to reproduce a random sample. Without a key,
+  sampling advances the calling thread's key in `MLX::Core::Random.state`.
+  Include this state in both `inputs:` and `outputs:` when compiling a
+  function that draws new samples. The same function can run on another
+  thread without changing the original thread's key.
+- Trees can contain arrays, hashes, modules, and Ruby `Struct` or `Data`
+  records. Transforms preserve the record type. For mutable captured state,
+  use a hash, array, module or mutable struct.
+- `MLX::Optimizers::MultiOptimizer` evaluates filters on the current tensors.
+  For filters that only depend on the parameter path, pass
+  `cache_filters: true` to reuse assignments. The DSL enables this for
+  string, symbol and regular expression matchers.
+- `sort` and `argsort` now sort along the last axis by default. Use
+  `axis: nil` to flatten across all dimensions first.
+- `arange` with integer arguments defaults to `int32`. Supply a floating
+  argument or set `dtype:` explicitly for floating point output.
+- GGUF and safetensors support are built by default. Set `MLX_BUILD_GGUF=OFF`
+  during installation to omit GGUF. The native ONNX exporter uses the
+  same MLX 0.33.0 revision as the Ruby extension.
+- NPY, NPZ and safetensors accept file paths or binary IO. Pass `format:`
+  when loading an IO with no filename. NPZ uses Python 3's standard
+  `zipfile` module. GGUF takes a file path. Ruby `Marshal` round trips also
+  preserve an array's shape, dtype and bytes.
+- On supported Linux hosts, pass `MLX_BUILD_CUDA=ON` when building with the
+  CUDA toolkit. Use `MLX_DEFAULT_DEVICE=gpu` to select an available GPU.
+  The Ruby default is CPU. Availability depends on the MLX backend and host.
+
+### Additional array operations
+
+The gem also implements the five functions added in the
+[MLX development snapshot at 9c1911c](https://github.com/ml-explore/mlx/tree/9c1911c470ad9bac2d484bb7406a8f05dfba6757).
+They run on the packaged 0.33.0 runtime.
+
+```ruby
+require "mlx"
+mx = MLX::Core
+x = mx.array([3.0, 5.0])
+mx.hypot(x, mx.array([4.0, 12.0])).to_a   # [5.0, 13.0]
+mx.isin(x, mx.array([5.0, 6.0])).to_a     # [false, true]
+x.sum(dtype: mx.int32).item               # 8
+a = mx.array([[2.0, 0.0], [0.0, 3.0]])
+mx::Linalg.svdvals(a).to_a                # [3.0, 2.0]
+mx::Linalg.matrix_rank(a).item            # 2
+mx::Linalg.matrix_power(a, 2).to_a        # [[4.0, 0.0], [0.0, 9.0]]
+```
+
+`sum` and `prod` accept a `dtype:` for the input and result. The singular
+value decomposition runs on the CPU in 0.33.0. Pass `stream: mx.cpu` for
+negative matrix powers.
+
+`qqmm` and `gather_qqmm` accept independent `mode_x:` and `mode_w:` values
+for NVFP4, MXFP4 and MXFP8. Existing `mode:` calls retain the native 0.33.0
+path. For packed E4M3 weights with a scale per 128 × 128 tile, use
+`mode: "fp8"` with `quantized_matmul` or `gather_qmm`. This path expands
+the weights to float32 for multiplication, so allow space for that copy.
 
 ## Requirements
 
 - Core build/runtime:
   - Ruby `>= 3.3` (from `mlx.gemspec`)
-  - Git (with submodule support)
+  - Git with submodule support
   - CMake `>= 3.25`
   - C++20-capable toolchain
   - macOS: Xcode command-line tools + Metal toolchain
   - Linux: standard build tools + BLAS/LAPACK headers (`build-essential cmake
     libopenblas-dev liblapacke-dev`)
-- ONNX export / benchmark helpers:
-  - Python 3 with packages from `requirements.txt`
+- ONNX validation and benchmark helpers:
+  - Python 3.11 or newer with packages from `requirements.txt`
   - `onnx` package available for parity/check utilities in tests and tooling
 - Web smoke/harness workflows:
   - Node.js + `npm` (for `playwright` and `onnxruntime-web`)
@@ -117,6 +184,60 @@ gem "mlx", path: "/absolute/path/to/mlx-ruby"
 ```bash
 bundle exec ruby -e 'require "mlx"; puts MLX::VERSION; puts "native=#{MLX.native_available?}"'
 ```
+
+### Array buffers and native extensions
+
+```ruby
+require "mlx"
+
+mx = MLX::Core
+x = mx.arange(6).reshape(2, 3).T
+values = x.to_buffer { |buffer| buffer.get_string.unpack("l*") }
+# => [0, 3, 1, 4, 2, 5]
+```
+
+The block receives a read-only `IO::Buffer` and releases it on exit. Strided
+views are packed in logical order. Use `writable: true` for copy-on-write
+access. Earlier computations keep their original values. Ruby may print
+an experimental API warning for `IO::Buffer`.
+
+Use `mx.asarray(buffer)` to read an `IO::Buffer` or binary string as a
+one-dimensional `uint8` array. A `dtype:` option converts each byte. Use
+`mx.view(bytes, mx.int32)` to interpret groups of four bytes as native
+integers. With `copy: false`, MLX must be able to share the storage. This
+works with buffers returned by `to_buffer` and with compatible page-aligned
+Ruby buffers on Metal. MLX holds the latter buffers locked until it releases
+their storage. Use `copy: true` for an independent snapshot.
+
+Run `mlx --version` to check the installed version or `mlx --cmake-dir`
+to locate `MLXConfig.cmake`. `MLX::Extension::CMakeBuild` configures CMake
+with the bundled MLX library and Ruby headers. `MLX::Extension::BuildExtension`
+also supports Metal libraries and optional RBS generation with the `rbs` gem.
+
+For an operation that participates in MLX transformations, include
+`<mlx_ruby/array.hpp>` and use `mlx_ruby::unwrap_array` and
+`mlx_ruby::wrap_array`. The [C++ example](examples/extensions/axpby)
+demonstrates passing lazy arrays across the extension boundary.
+
+For DLPack interop, load `mlx` before the consumer extension, add
+`MLX_RUBY_INCLUDE_DIR` to the target's include directories, and include
+`<mlx_ruby/dlpack.h>`. The [C API](ext/mlx/include/mlx_ruby/dlpack.h)
+documents ownership and thread requirements for legacy and versioned tensors.
+
+### Distributed commands
+
+The gem installs `mlx.launch` and `mlx.distributed_config`. The following
+command runs two Ruby workers on the local machine.
+
+```bash
+mlx.launch -n 2 --ruby "$(mlx.launch --print-ruby)" -- -rmlx -e 'puts MLX::Core::Distributed.init.rank'
+```
+
+Pass a Ruby script directly with `mlx.launch -n 2 train.rb`. For remote
+hosts use `--hostfile hosts.json`. The configuration utility accepts
+`--ignore-unreachable` to exclude unreachable hosts from the output.
+See the [distributed guide](docs/src/usage/launching_distributed.rst)
+for details about ring, MPI, JACCL and NCCL.
 
 ## Examples
 
@@ -291,13 +412,9 @@ puts "nanogpt_loss=#{loss.item}"
 
 ## Device selection
 
-Default device selection runs during `require "mlx"`:
-
-- `MLX_DEFAULT_DEVICE=cpu|gpu|metal`
-- fallback: `DEVICE=cpu|gpu|metal`
-
-On systems without Metal-backed GPU support, `gpu`/`metal` requests fall back
-to CPU.
+During `require "mlx"`, the gem checks `MLX_DEFAULT_DEVICE` and then
+`DEVICE`. Both accept `cpu`, `gpu`, `metal` or `cuda`. Use `gpu` to select
+any available GPU. Requests for an unavailable backend fall back to CPU.
 
 Example:
 
@@ -330,9 +447,10 @@ End-to-end flow:
    payload with `MLX::ONNX.export_graph_ir_json`).
 2. Generate ONNX JSON debug stubs with `MLX::ONNX.graph_ir_to_onnx_json`
    or directly with `MLX::ONNX.export_onnx_json`.
-3. Run ONNX export readiness diagnostics with
-   `MLX::ONNX.export_onnx_compatibility_report` and inspect
-   `unsupported_ops`.
+3. Run `MLX::ONNX.export_onnx_compatibility_report(fun, *inputs, opset: 18)`
+   with the same opset you plan to export. Inspect `unsupported_ops` and
+   the `reason` on each unsupported entry in `nodes`. For example, a
+   floating-point bit cast needs opset 26.
 4. Export binary ONNX with `MLX::ONNX.graph_ir_to_onnx` or directly with
    `MLX::ONNX.export_onnx` (`external_data` options are available for large
    models).
@@ -413,6 +531,27 @@ bundle exec rake clean
 bundle exec rake test
 ```
 
+To compare directly against the pinned Python bindings, use a Python
+environment supported by the MLX wheels. Python 3.12 wheels require
+glibc 2.39 on Linux or macOS 15 or newer on Apple silicon.
+
+```bash
+python3 -m pip install -r requirements.txt
+MLX_TEST_REQUIRE_PYTHON=1 bundle exec ruby -Ilib:test test/core/python_parity_test.rb
+```
+
+The comparison checks the public names in each namespace and runs the same
+operations, layers and training steps on the selected device in both languages.
+LAPACK decompositions use CPU streams. Set `PYTHON` to choose an interpreter.
+Without `MLX_TEST_REQUIRE_PYTHON=1` these tests skip when Python MLX is missing.
+
+For the complete Metal run, install the dependencies with `bundle exec rake deps`
+and require both the Python reference and a working GPU.
+
+```bash
+MLX_REQUIRE_GPU=1 MLX_TEST_REQUIRE_PYTHON=1 MLX_TEST_TIMEOUT=120 bundle exec rake 'test:all[gpu]'
+```
+
 Test task shortcuts:
 
 - CPU-only: `bundle exec rake "test[cpu]"`
@@ -437,6 +576,19 @@ Run one benchmark lane:
 
 ```bash
 bundle exec rake "benchmark:cpu[local]"
+```
+
+The examples adapter uses the model list and Python dependencies from
+the pinned `mlx-ruby-examples` checkout. On the first run it creates a
+virtual environment under the examples checkout. To use an existing
+environment, install `submodules/mlx-ruby-examples/benchmark/requirements.txt`
+there and set `PYTHON_BIN` to its interpreter.
+
+Run the small Flux and Wan 2.1 comparisons in both Ruby styles with
+
+```bash
+RUNS=1 WARMUP=0 bundle exec rake "benchmark:cpu[flux,video/wan2.1]"
+EXAMPLES_MODE=no_dsl RUNS=1 WARMUP=0 bundle exec rake "benchmark:cpu[flux,video/wan2.1]"
 ```
 
 Run all benchmark suites:
@@ -562,7 +714,11 @@ ruby -e 'require "rbconfig"; puts RbConfig::CONFIG["host_cpu"]'
 - Keep generated parity artifacts under `test/reports/` (not source-controlled paths).
 - Follow upstream MLX contributor guidance where applicable: [mlx/CONTRIBUTING.md](https://github.com/ml-explore/mlx/blob/main/CONTRIBUTING.md).
 
-CI currently runs on `ubuntu-22.04` and `macos-14` with Ruby `3.4` and `4.0`.
+The [CPU matrix](.github/workflows/build_and_test.yml) tests Ruby 3.4, 4.0
+and 4.1 on Ubuntu 24.04. The [Metal workflow](.github/workflows/gpu.yml)
+requires an Apple GPU and tests the same Ruby versions. Pull requests also
+run the CPU and Metal suites on macOS 15. The [release workflow](.github/workflows/release.yml)
+builds and installs the gem on Ruby 4.1 and defaults to a dry run.
 
 ## License
 

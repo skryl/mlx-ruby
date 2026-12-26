@@ -10,6 +10,13 @@ class Phase276BlockingIoGvlReleasePerfTest < Minitest::Test
     assert_match(/rb_thread_call_without_gvl\(/, segment)
   end
 
+  def test_core_clear_streams_releases_gvl
+    source = File.read(File.join(RUBY_ROOT, "ext", "mlx", "native.cpp"))
+    segment = source[/static VALUE core_clear_streams\(.*?^}\n/m]
+    refute_nil segment
+    assert_match(/rb_thread_call_without_gvl\(/, segment)
+  end
+
   def test_core_save_releases_gvl
     source = File.read(File.join(RUBY_ROOT, "ext", "mlx", "native.cpp"))
     segment = source[/static VALUE core_save\(.*?^}\n/m]

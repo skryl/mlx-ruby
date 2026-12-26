@@ -2,7 +2,6 @@
 
 require "etc"
 require "fileutils"
-require "mkmf"
 require "open3"
 require "pathname"
 require "rbconfig"
@@ -35,7 +34,7 @@ end
 def mlx_revision_pinned_by_mlx_onnx(mlx_onnx_root)
   return nil unless Dir.exist?(mlx_onnx_root)
 
-  stdout, status = Open3.capture2("git", "-C", mlx_onnx_root, "submodule", "status", "--", "mlx")
+  stdout, status = Open3.capture2("git", "-C", mlx_onnx_root, "submodule", "status", "--cached", "--", "mlx")
   return nil unless status.success?
 
   line = stdout.lines.first.to_s.strip
@@ -69,27 +68,6 @@ def enforce_mlx_onnx_compatibility!(mlx_root:, mlx_onnx_root:)
   MSG
 end
 
-def patch_mlx_onnx_gcc_optional_shape_initlist!(mlx_onnx_root)
-  lowering_cpp = File.join(mlx_onnx_root, "src", "lowering.cpp")
-  return unless File.file?(lowering_cpp)
-
-  source = File.read(lowering_cpp)
-  patched = source
-    .gsub(
-      "std::optional<Shape>({work_shape[0], 1, seq_len})",
-      "std::optional<Shape>(Shape{work_shape[0], 1, seq_len})"
-    )
-    .gsub(
-      "std::optional<Shape>({seq_len})",
-      "std::optional<Shape>(Shape{seq_len})"
-    )
-
-  return if patched == source
-
-  File.write(lowering_cpp, patched)
-  puts "patched mlx-onnx lowering.cpp optional Shape initlists for GCC compatibility"
-end
-
 def rpath_flag(path)
   case RUBY_PLATFORM
   when /darwin/
@@ -114,6 +92,7 @@ def cmake_compilers_from_cache(cache_path)
 end
 
 def normalize_compiler_for_mkmf(path, kind)
+  return path unless RUBY_PLATFORM.include?("darwin")
   return path if path.nil? || path.empty?
 
   case kind
@@ -196,31 +175,40 @@ repo_root = File.expand_path("../..", __dir__)
 submodules_root = File.join(repo_root, "submodules")
 mlx_root = File.join(submodules_root, "mlx")
 mlx_onnx_root = File.join(submodules_root, "mlx-onnx")
-mlx_public_include_dir = mlx_root
-mlx_internal_include_dir = File.join(mlx_root, "mlx")
 mlx_onnx_public_include_dir = File.join(mlx_onnx_root, "include")
 mlx_onnx_internal_include_dir = File.join(mlx_onnx_root, "src")
 ext_root = File.expand_path(__dir__)
 ext_onnx_root = File.join(repo_root, "ext", "mlx-onnx")
 build_root = File.join(ext_root, "build")
+mlx_public_include_dir = File.join(build_root, "mlx-source")
+mlx_internal_include_dir = File.join(mlx_public_include_dir, "mlx")
 mlx_build_dir = File.join(build_root, "mlx")
 mlx_onnx_build_dir = File.join(build_root, "mlx-onnx")
 mlx_install_dir = File.join(build_root, "install")
-jobs = [Etc.nprocessors, 1].max
+jobs = [Integer(ENV.fetch("CMAKE_BUILD_PARALLEL_LEVEL", Etc.nprocessors)), 1].max
 
 enforce_mlx_onnx_compatibility!(mlx_root: mlx_root, mlx_onnx_root: mlx_onnx_root)
-patch_mlx_onnx_gcc_optional_shape_initlist!(mlx_onnx_root)
 if ENV["MLX_EXTCONF_VALIDATE_ONLY"] == "1"
   puts "mlx-onnx compatibility check passed"
   exit 0
 end
 
+require "mkmf"
+
 FileUtils.mkdir_p(mlx_build_dir)
+
+# Build from the same corrected MLX sources as the mlx-onnx Python wheel.
+prepare_runtime = [
+  "cmake",
+  "-DMLX_SOURCE=#{mlx_root}",
+  "-DMLX_OUTPUT=#{mlx_public_include_dir}",
+  "-P", File.join(mlx_onnx_root, "cmake", "MLXRuntime.cmake")
+]
 
 cmake_configure = [
   "cmake",
   "-S",
-  mlx_root,
+  mlx_public_include_dir,
   "-B",
   mlx_build_dir,
   "-DCMAKE_BUILD_TYPE=Release",
@@ -230,8 +218,9 @@ cmake_configure = [
   "-DMLX_BUILD_BENCHMARKS=OFF",
   "-DMLX_BUILD_PYTHON_BINDINGS=OFF",
   "-DMLX_BUILD_PYTHON_STUBS=OFF",
-  "-DMLX_BUILD_METAL=ON",
-  "-DMLX_BUILD_GGUF=OFF",
+  "-DMLX_BUILD_METAL=#{ENV.fetch('MLX_BUILD_METAL', 'ON')}",
+  "-DMLX_BUILD_CUDA=#{ENV.fetch('MLX_BUILD_CUDA', 'OFF')}",
+  "-DMLX_BUILD_GGUF=#{ENV.fetch('MLX_BUILD_GGUF', 'ON')}",
   "-DMLX_BUILD_SAFETENSORS=ON",
   "-DBUILD_SHARED_LIBS=ON"
 ]
@@ -247,11 +236,13 @@ cmake_build = [
   "-j#{jobs}"
 ]
 
+run_or_abort(*prepare_runtime, chdir: ext_root)
 configured = run_with_status(*cmake_configure, chdir: ext_root)
 unless configured
   warn "initial CMake configure failed; cleaning build tree and retrying once"
   FileUtils.rm_rf(build_root)
   FileUtils.mkdir_p(mlx_build_dir)
+  run_or_abort(*prepare_runtime, chdir: ext_root)
   run_or_abort(*cmake_configure, chdir: ext_root)
 end
 run_or_abort(*cmake_build, chdir: ext_root)
@@ -312,6 +303,7 @@ abort("missing MLX lib dir: #{lib_dir}") unless Dir.exist?(lib_dir)
 dir_config("mlx", include_dirs.first, lib_dir)
 
 $CXXFLAGS = "#{$CXXFLAGS} -std=c++20"
+include_dirs << File.join(ext_root, "include")
 include_dirs.each do |path|
   $CPPFLAGS = "#{$CPPFLAGS} -I#{path}"
 end

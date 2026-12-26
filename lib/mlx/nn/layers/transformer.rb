@@ -102,7 +102,7 @@ module MLX
         self.linear2 = Linear.new(mlp_dims, dims)
         self.dropout1 = Dropout.new(dropout)
         self.dropout2 = Dropout.new(dropout)
-        @activation = activation
+        self.activation = activation
         @norm_first = norm_first
       end
 
@@ -115,7 +115,7 @@ module MLX
 
           y = ln2.call(x)
           y = linear1.call(y)
-          y = @activation.call(y)
+          y = activation.call(y)
           y = dropout2.call(y)
           y = linear2.call(y)
           y = MLX::Core.add(x, y)
@@ -125,7 +125,7 @@ module MLX
           x = ln1.call(MLX::Core.add(x, y))
 
           y = linear1.call(x)
-          y = @activation.call(y)
+          y = activation.call(y)
           y = dropout2.call(y)
           y = linear2.call(y)
           y = ln2.call(MLX::Core.add(x, y))
@@ -160,15 +160,12 @@ module MLX
         end
         self.ln = LayerNorm.new(dims)
         @checkpoint = checkpoint
-        @layer_fns = if @checkpoint
-          layers.map { |layer| MLX::NN.checkpoint(layer, ->(a, b) { layer.call(a, b) }) }
-        else
-          layers
-        end
+        @checkpointed = {}.compare_by_identity if checkpoint
       end
 
       def call(x, mask)
-        @layer_fns.each do |layer_fn|
+        layers.each do |layer|
+          layer_fn = @checkpoint ? (@checkpointed[layer] ||= MLX::NN.checkpoint(layer)) : layer
           x = layer_fn.call(x, mask)
         end
         ln.call(x)
@@ -198,7 +195,7 @@ module MLX
         self.dropout1 = Dropout.new(dropout)
         self.dropout2 = Dropout.new(dropout)
         self.dropout3 = Dropout.new(dropout)
-        @activation = activation
+        self.activation = activation
         @norm_first = norm_first
       end
 
@@ -216,7 +213,7 @@ module MLX
 
           y = ln3.call(x)
           y = linear1.call(y)
-          y = @activation.call(y)
+          y = activation.call(y)
           y = dropout3.call(y)
           y = linear2.call(y)
           y = MLX::Core.add(x, y)
@@ -225,12 +222,12 @@ module MLX
           y = dropout1.call(y)
           x = ln1.call(MLX::Core.add(x, y))
 
-          y = cross_attention.call(y, memory, memory, memory_mask)
+          y = cross_attention.call(x, memory, memory, memory_mask)
           y = dropout2.call(y)
           x = ln2.call(MLX::Core.add(x, y))
 
           y = linear1.call(x)
-          y = @activation.call(y)
+          y = activation.call(y)
           y = dropout3.call(y)
           y = linear2.call(y)
           y = ln3.call(MLX::Core.add(x, y))
@@ -265,17 +262,12 @@ module MLX
         end
         self.ln = LayerNorm.new(dims)
         @checkpoint = checkpoint
-        @layer_fns = if @checkpoint
-          layers.map do |layer|
-            MLX::NN.checkpoint(layer, ->(a, b, c, d) { layer.call(a, b, c, d) })
-          end
-        else
-          layers
-        end
+        @checkpointed = {}.compare_by_identity if checkpoint
       end
 
       def call(x, memory, x_mask, memory_mask)
-        @layer_fns.each do |layer_fn|
+        layers.each do |layer|
+          layer_fn = @checkpoint ? (@checkpointed[layer] ||= MLX::NN.checkpoint(layer)) : layer
           x = layer_fn.call(x, memory, x_mask, memory_mask)
         end
         ln.call(x)

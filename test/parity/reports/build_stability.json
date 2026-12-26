@@ -1,8 +1,8 @@
 {
-  "generated_at": "2026-02-19T05:08:25Z",
+  "generated_at": "2026-12-26T22:27:37Z",
   "checks": {
-    "gguf_disabled": true,
-    "safetensors_disabled": true,
+    "gguf_enabled_by_default": true,
+    "safetensors_enabled": true,
     "configure_retry_present": true,
     "retry_cleans_build_root": true
   }

@@ -72,7 +72,9 @@ module MLX
             raise ArgumentError, "Only tensors with 2 dimensions are supported"
           end
 
-          mask = MLX::Core.less(MLX::Core.random_uniform(array.shape, 0.0, 1.0, dtype), sparsity)
+          num_zeros = (array.shape.last * sparsity).ceil
+          order = MLX::Core.argsort(MLX::Core.uniform(array.shape), 1)
+          mask = MLX::Core.less(MLX::Core.argsort(order, 1), num_zeros)
           values = MLX::Core.normal(array.shape, mean, std, dtype)
           MLX::Core.where(mask, MLX::Core.full(array.shape, 0.0, dtype), values)
         end
@@ -85,18 +87,10 @@ module MLX
           end
 
           rows, cols = array.shape
-          if rows >= cols
-            rmat = MLX::Core.normal([rows, cols], 0.0, 1.0, MLX::Core.float32)
-            q, r = MLX::Core.qr(rmat)
-            q = MLX::Core.multiply(q, MLX::Core.sign(MLX::Core.diag(r)))
-            MLX::Core.multiply(q, gain).astype(dtype)
-          else
-            rmat = MLX::Core.normal([cols, rows], 0.0, 1.0, MLX::Core.float32)
-            q_t, r_t = MLX::Core.qr(rmat)
-            q_t = MLX::Core.multiply(q_t, MLX::Core.sign(MLX::Core.diag(r_t)))
-            q = q_t.T
-            MLX::Core.multiply(q, gain).astype(dtype)
-          end
+          n = [rows, cols].max
+          q, r = MLX::Core.qr(MLX::Core.normal([n, n]), stream: MLX::Core.cpu)
+          q = q * MLX::Core.sign(MLX::Core.diag(r))
+          (MLX::Core.slice(q, [0, 0], [rows, cols]) * gain).astype(dtype)
         end
       end
 

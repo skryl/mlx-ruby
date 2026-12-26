@@ -15,17 +15,18 @@ class Phase64ParitySurfaceTest < Minitest::Test
   end
 
   def test_python_vs_ruby_binding_name_parity_is_empty
-    python_defs = Dir.glob(File.join(REPO_ROOT, "python", "src", "*.cpp")).flat_map do |path|
-      File.read(path).scan(/m\.def\(\s*(?:\n\s*)*"([^"]+)"/m).flatten
-    end.to_set
+    require_relative "../support/parity/core_bindings"
+    root = File.join(REPO_ROOT, "submodules", "mlx", "python", "src")
+    skip "Python sources unavailable" unless Dir.exist?(root)
 
-    ruby_defs = File.read(File.join(RUBY_ROOT, "ext", "mlx", "native.cpp"))
-                    .scan(/rb_define_singleton_method\(mCore,\s*"([^"]+)"/)
-                    .flatten
-                    .to_set
-
-    missing = python_defs - ruby_defs
-    assert_equal Set.new, missing
+    files = Dir.glob(File.join(root, "*.cpp"))
+    refute_empty files
+    missing = files.flat_map do |path|
+      namespace = CoreBindings::NAMESPACES.fetch(File.basename(path), MLX::Core)
+      CoreBindings.names(File.read(path)).reject { |name| namespace.respond_to?(name) }
+        .map { |name| "#{namespace}.#{name}" }
+    end
+    assert_empty missing
   end
 
   def test_stream_context_and_kernel_surface
@@ -53,17 +54,11 @@ class Phase64ParitySurfaceTest < Minitest::Test
     rescue RuntimeError => e
       assert_match(/cuda|CUDA|backend/i, e.message)
     end
-    assert_raises(RuntimeError) do
-      x = MLX::Core.array([1.0], MLX::Core.float32)
+    # Invalid scalar arguments fail before dispatch, including on CUDA hosts.
+    assert_raises(TypeError) do
       MLX::Core.precompiled_cuda_kernel(
-        "k",
-        "",
-        [x],
-        [[1]],
-        [MLX::Core.float32],
-        [],
-        [1, 1, 1],
-        [1, 1, 1]
+        "k", "", [MLX::Core.array([1.0])], [[1]], [MLX::Core.float32],
+        [Object.new], [1, 1, 1], [1, 1, 1]
       )
     end
   end

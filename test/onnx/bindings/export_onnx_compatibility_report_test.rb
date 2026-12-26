@@ -74,4 +74,19 @@ class Phase338ExportOnnxCompatibilityReportParityTest < Minitest::Test
     end
     assert_match("shapeless must be true or false", error.message)
   end
+
+  def test_compatibility_uses_the_requested_opset
+    mx = MLX::Core
+    x = mx.array([0.0, -0.0, 1.25])
+    trace = ->(a) { mx.view(a, mx.int32) }
+    old = MLX::ONNX.export_onnx_compatibility_report(trace, x)
+    assert_equal ["View"], old.fetch("unsupported_ops")
+    assert_includes old.fetch("nodes").first.fetch("reason"), "opset 26"
+
+    report = MLX::ONNX.export_onnx_compatibility_report(trace, x, opset: 26)
+    assert report.fetch("ready_for_stub_conversion")
+    graph = MLX::ONNX.export_graph_ir(trace, x)
+    assert_equal report, JSON.parse(MLX::ONNX::Native.ir_compatibility_report_json(graph, 26))
+    assert_equal old, JSON.parse(MLX::ONNX::Native.ir_compatibility_report_json(graph))
+  end
 end

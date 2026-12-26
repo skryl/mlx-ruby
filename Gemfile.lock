@@ -1,30 +1,36 @@
 PATH
   remote: .
   specs:
-    mlx (0.30.7.6)
+    mlx (0.33.0)
 
 GEM
   remote: https://rubygems.org/
   specs:
     base64 (0.3.0)
     benchmark (0.5.0)
+    logger (1.7.0)
     minitest (6.0.1)
       prism (~> 1.5)
     ostruct (0.6.3)
     prism (1.9.0)
     rake (13.3.1)
+    rbs (3.10.0)
+      logger
+    tsort (0.2.0)
 
 PLATFORMS
   arm64-darwin-24
   ruby
 
 DEPENDENCIES
-  base64
-  benchmark
-  minitest
+  base64 (~> 0.2)
+  benchmark (~> 0.3)
+  minitest (>= 5.20, < 7)
   mlx!
-  ostruct
-  rake
+  ostruct (~> 0.5)
+  rake (~> 13.0)
+  rbs (~> 3.0)
+  tsort (~> 0.2)
 
 BUNDLED WITH
-   2.6.2
+  4.1.4

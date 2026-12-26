@@ -8,9 +8,10 @@ module MLX
         _ = [args, kwargs]
       end
 
-      def call(x, *args, **kwargs)
-        _ = [args, kwargs]
-        x
+      def call(*args, **kwargs)
+        return args.first unless args.empty?
+
+        kwargs.fetch(:x) { raise ArgumentError, "missing input x" }
       end
     end
 

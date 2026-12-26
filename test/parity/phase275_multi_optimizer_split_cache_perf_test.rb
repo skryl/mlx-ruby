@@ -25,7 +25,8 @@ class Phase275MultiOptimizerSplitCachePerfTest < Minitest::Test
         MLX::Optimizers::SGD.new(learning_rate: 0.1),
         MLX::Optimizers::SGD.new(learning_rate: 0.1)
       ],
-      filters: [filter]
+      filters: [filter],
+      cache_filters: true
     )
 
     grads = {

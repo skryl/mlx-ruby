@@ -5,9 +5,9 @@
 Distributed Communication
 ==========================
 
-MLX provides a distributed communication package using MPI. The MPI library is
-loaded at runtime; if MPI is available then distributed communication is also
-made available.
+Use ``MLX::Core::Distributed.init`` to initialize a group and
+``MLX::Core::Distributed.is_available`` to query an optional backend.
+See :doc:`../usage/distributed` for multi-process examples.
 
 .. autosummary::
    :toctree: _autosummary
@@ -20,3 +20,6 @@ made available.
     send
     recv
     recv_like
+    all_max
+    all_min
+    sum_scatter

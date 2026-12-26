@@ -75,17 +75,14 @@ module MLX
       end
     end
 
-    def export_onnx_compatibility_report(fun, *extras, shapeless: false, **trace_kwargs)
+    def export_onnx_compatibility_report(fun, *extras, shapeless: false, opset: 18, **trace_kwargs)
       ensure_native_graph_ir!
       assert_boolean!(shapeless, "shapeless")
       native_fun, native_extras, _positional_count, _keyword_names =
         prepare_trace_invocation_without_native_kwargs(fun, extras, trace_kwargs)
-      report = MLX::ONNX::Native.export_onnx_compatibility_report(
-        native_fun,
-        native_extras,
-        {},
-        shapeless
-      )
+      arguments = [native_fun, native_extras, {}, shapeless]
+      arguments << opset unless opset.eql?(18)
+      report = MLX::ONNX::Native.export_onnx_compatibility_report(*arguments)
       unless report.is_a?(Hash)
         raise TypeError, "MLX::ONNX::Native.export_onnx_compatibility_report must return Hash payload"
       end
@@ -123,6 +120,8 @@ module MLX
       content
     end
 
+    # Returns the path and optionally yields the converted graph's input
+    # specs. This allows stream consumers to build a manifest in one pass.
     def graph_ir_to_onnx(
       target_path,
       ir_source,
@@ -130,7 +129,8 @@ module MLX
       model_name: "mlx_graph",
       external_data: false,
       external_data_file: nil,
-      external_data_size_threshold: 1024
+      external_data_size_threshold: 1024,
+      &input_specs
     )
       ensure_native_graph_ir!
       assert_boolean!(external_data, "external_data")
@@ -143,7 +143,8 @@ module MLX
           model_name,
           external_data,
           external_data_file,
-          external_data_size_threshold
+          external_data_size_threshold,
+          &input_specs
         )
         unless written.is_a?(String)
           raise TypeError, "MLX::ONNX::Native.graph_ir_to_onnx must return String path"

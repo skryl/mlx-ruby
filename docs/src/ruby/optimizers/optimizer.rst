@@ -3,21 +3,24 @@ Optimizer
 
 .. currentmodule:: mlx.optimizers
 
-.. autoclass:: Optimizer 
+.. autoclass:: Optimizer
 
+.. rubric:: Attributes
 
-   .. rubric:: Attributes
+.. autosummary::
+   :toctree: _autosummary
 
-   .. autosummary::
-      :toctree: _autosummary
+   Optimizer.state
+   Optimizer.learning_rate
+   Optimizer.step
 
-      state
-   
-   .. rubric:: Methods
+.. rubric:: Methods
 
-   .. autosummary::
-      :toctree: _autosummary
-   
-      apply_gradients
-      init
-      update
+.. autosummary::
+   :toctree: _autosummary
+
+   Optimizer.apply_gradients
+   Optimizer.apply_single
+   Optimizer.init
+   Optimizer.init_single
+   Optimizer.update

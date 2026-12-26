@@ -59,9 +59,12 @@ module MLX
       end
 
       def self.from_list(hostlist, repeats = 1)
+        raise ArgumentError, "At least one host is required" if hostlist.empty?
+        raise ArgumentError, "Repeat count must be positive" unless repeats.positive?
+
         hosts = []
         rank = 0
-        hostlist.split(",").each do |h|
+        hostlist.split(",", -1).each do |h|
           raise ArgumentError, "Hostname cannot be empty" if h.empty?
 
           ips = []

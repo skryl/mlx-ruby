@@ -5,34 +5,34 @@ Module
 
 .. autoclass:: Module
 
-   .. rubric:: Attributes
+.. rubric:: Attributes
 
-   .. autosummary::
-      :toctree: _autosummary
-   
-      training
-      state
-   
-   .. rubric:: Methods
+.. autosummary::
+   :toctree: _autosummary
 
-   .. autosummary::
-      :toctree: _autosummary
-   
-      apply
-      apply_to_modules
-      children
-      eval
-      filter_and_map
-      freeze
-      leaf_modules
-      load_weights
-      modules
-      named_modules
-      parameters
-      save_weights
-      set_dtype
-      train
-      trainable_parameters
-      unfreeze
-      update
-      update_modules
+   Module.training
+   Module.state
+
+.. rubric:: Methods
+
+.. autosummary::
+   :toctree: _autosummary
+
+   Module.apply
+   Module.apply_to_modules
+   Module.children
+   Module.eval
+   Module.filter_and_map
+   Module.freeze
+   Module.leaf_modules
+   Module.load_weights
+   Module.modules
+   Module.named_modules
+   Module.parameters
+   Module.save_weights
+   Module.set_dtype
+   Module.train
+   Module.trainable_parameters
+   Module.unfreeze
+   Module.update
+   Module.update_modules

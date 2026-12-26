@@ -37,30 +37,34 @@ module MLX
         end
       end
 
+      def clip_grad_norm_sharded(gradients, max_norm, group: nil)
+        local = MLX::Utils.tree_reduce(
+          ->(acc, grad) { acc + Core.sum(Core.square(grad.astype(Core.float32))) },
+          gradients, Core.array(0.0)
+        )
+        norm = Core.sqrt(Core.all_sum(local, group))
+        scale = Core.minimum(max_norm / (norm + 1e-6), 1.0)
+        clipped = MLX::Utils.tree_map(
+          ->(grad) { (grad.astype(Core.float32) * scale).astype(grad.dtype) }, gradients
+        )
+        [clipped, norm]
+      end
+
       def average_gradients(
         gradients,
-        group = nil,
+        group: nil,
         all_reduce_size: 32 * 1024 * 1024,
-        communication_type: nil,
-        communication_stream: nil
+        communication_stream: nil,
+        communication_type: nil
       )
-        group ||= begin
-          MLX::Core.init
-        rescue StandardError
-          nil
-        end
-
-        world_size = group&.respond_to?(:size) ? group.size : 1
+        group ||= MLX::Core.init
+        world_size = group.size
         return gradients if world_size == 1
 
         average_fn = lambda do |x|
           original_dtype = x.dtype
           x = x.astype(communication_type) unless communication_type.nil?
-          summed = if communication_stream.nil?
-            MLX::Core.all_sum(x)
-          else
-            MLX::Core.all_sum(x, communication_stream)
-          end
+          summed = MLX::Core.all_sum(x, group: group, stream: communication_stream)
           MLX::Core.divide(summed.astype(original_dtype), world_size)
         end
 
@@ -125,8 +129,6 @@ module MLX
         end
 
         MLX::Utils.tree_unflatten(rebuilt)
-      rescue StandardError
-        gradients
       end
 
       def contains_array_leaf?(tree)
@@ -139,28 +141,20 @@ module MLX
     end
 
     class << self
-      def value_and_grad(model, fn)
-        Utils.value_and_grad(model, fn)
+      def clip_grad_norm_sharded(...)
+        Utils.clip_grad_norm_sharded(...)
       end
 
-      def checkpoint(module_obj, fn = nil, &block)
-        Utils.checkpoint(module_obj, fn, &block)
+      def value_and_grad(...)
+        Utils.value_and_grad(...)
       end
 
-      def average_gradients(
-        gradients,
-        group = nil,
-        all_reduce_size: nil,
-        communication_type: nil,
-        communication_stream: nil
-      )
-        Utils.average_gradients(
-          gradients,
-          group,
-          all_reduce_size: all_reduce_size || (32 * 1024 * 1024),
-          communication_type: communication_type,
-          communication_stream: communication_stream
-        )
+      def checkpoint(...)
+        Utils.checkpoint(...)
+      end
+
+      def average_gradients(...)
+        Utils.average_gradients(...)
       end
     end
   end

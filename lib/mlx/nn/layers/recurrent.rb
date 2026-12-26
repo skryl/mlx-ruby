@@ -6,8 +6,8 @@ module MLX
       def initialize(input_size, hidden_size, bias: true, nonlinearity: nil)
         super()
 
-        @nonlinearity = nonlinearity || lambda { |z| MLX::NN.tanh(z) }
-        unless @nonlinearity.respond_to?(:call)
+        self.nonlinearity = nonlinearity || lambda { |z| MLX::NN.tanh(z) }
+        unless self.nonlinearity.respond_to?(:call)
           raise ArgumentError, "Nonlinearity must be callable. Current value: #{nonlinearity}."
         end
 
@@ -27,7 +27,7 @@ module MLX
         x.shape[sequence_axis].times do |idx|
           step = MLX::Core.take(x, idx, sequence_axis)
           step = MLX::Core.add(step, MLX::Core.matmul(hidden, self.Whh.T)) unless hidden.nil?
-          hidden = @nonlinearity.call(step)
+          hidden = nonlinearity.call(step)
           all_hidden << hidden
         end
 
@@ -57,7 +57,7 @@ module MLX
 
         x.shape[sequence_axis].times do |idx|
           rz = MLX::Core.take(x_rz, idx, sequence_axis)
-          h_proj_n = nil
+          h_proj_n = self.bhn
 
           unless hidden.nil?
             h_proj = MLX::Core.matmul(hidden, self.Wh.T)
@@ -69,7 +69,7 @@ module MLX
           rz = MLX::Core.sigmoid(rz)
           r, z = MLX::Core.split(rz, 2, rz.ndim - 1)
           n = MLX::Core.take(x_n, idx, sequence_axis)
-          n = MLX::Core.add(n, MLX::Core.multiply(r, h_proj_n)) unless hidden.nil?
+          n = MLX::Core.add(n, MLX::Core.multiply(r, h_proj_n)) unless h_proj_n.nil?
           n = MLX::Core.tanh(n)
 
           if hidden.nil?
@@ -99,7 +99,7 @@ module MLX
         self.bias = bias ? MLX::Core.uniform([4 * hidden_size], -scale, scale) : nil
       end
 
-      def call(x, hidden = nil, cell = nil)
+      def call(x, hidden: nil, cell: nil)
         x = MLX::Core.matmul(x, self.Wx.T)
         x = MLX::Core.add(x, self.bias) unless self.bias.nil?
 

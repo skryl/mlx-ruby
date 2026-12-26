@@ -46,6 +46,23 @@ MLX Ruby supports an end-to-end browser export path:
 6. Run browser smoke verification via
    ``MLX::ONNX::WebGPUHarness.smoke_test_onnx_webgpu_harness``.
 
+When you pass a block to ``MLX::ONNX.graph_ir_to_onnx``, it receives the
+converted input specifications once the model has been written. The method
+returns the path. This allows a harness to read a pipe or another one-pass
+source without serializing the graph a second time.
+
+.. code-block:: ruby
+
+   require "mlx"
+   require "stringio"
+
+   x = MLX::Core.array([1.0, 2.0])
+   graph = MLX::ONNX.export_graph_ir_json(->(a) { a.square }, x)
+   source = StringIO.new(graph)
+   path = MLX::ONNX.graph_ir_to_onnx("model.onnx", source) do |inputs|
+     inputs.each { |input| p input.values_at("name", "shape", "dtype") }
+   end
+
 Harness artifact output from
 ``MLX::ONNX::WebGPUHarness.export_onnx_webgpu_harness``:
 

@@ -3,10 +3,10 @@
 require "json"
 require "open3"
 require "rbconfig"
-require "stringio"
 require "tempfile"
 require "tmpdir"
 require_relative "test_helper"
+require_relative "../../../examples/benchmark/benchmark_mlx_examples/catalog"
 
 class Phase324ExamplesSubmoduleOnnxRuntimeParityTest < Minitest::Test
   def self.current_test_timeout_seconds
@@ -18,45 +18,38 @@ class Phase324ExamplesSubmoduleOnnxRuntimeParityTest < Minitest::Test
     import sys
 
     import numpy as np
+    import onnx
     import onnxruntime as ort
 
     model_path = sys.argv[1]
-    feeds = json.loads(sys.argv[2])
-
-    dtype_map = {
-      "tensor(bool)": np.bool_,
-      "tensor(uint8)": np.uint8,
-      "tensor(uint16)": np.uint16,
-      "tensor(uint32)": np.uint32,
-      "tensor(uint64)": np.uint64,
-      "tensor(int8)": np.int8,
-      "tensor(int16)": np.int16,
-      "tensor(int32)": np.int32,
-      "tensor(int64)": np.int64,
-      "tensor(float16)": np.float16,
-      "tensor(float)": np.float32,
-      "tensor(double)": np.float64,
+    fixture = json.load(sys.stdin)
+    onnx.checker.check_model(model_path, full_check=True)
+    model = onnx.load(model_path, load_external_data=False)
+    feeds = {
+        item.name: np.asarray(
+            fixture["feeds"][item.name],
+            dtype=onnx.helper.tensor_dtype_to_np_dtype(item.type.tensor_type.elem_type),
+        )
+        for item in model.graph.input
     }
-
-    session = ort.InferenceSession(model_path, providers=["CPUExecutionProvider"])
-    runtime_inputs = {}
-    for inp in session.get_inputs():
-      if inp.name not in feeds:
-        raise RuntimeError(f"missing feed for input {inp.name!r}")
-      dtype = dtype_map.get(inp.type)
-      if dtype is None:
-        raise RuntimeError(f"unsupported runtime input dtype: {inp.type!r}")
-      runtime_inputs[inp.name] = np.array(feeds[inp.name], dtype=dtype)
-
-    outputs = session.run(None, runtime_inputs)
-    named = {}
-    for meta, value in zip(session.get_outputs(), outputs):
-      named[meta.name] = value.tolist()
-    print(json.dumps(named))
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 1
+    session = ort.InferenceSession(model_path, options, providers=["CPUExecutionProvider"])
+    outputs = session.run(None, feeds)
+    names = [item.name for item in session.get_outputs()]
+    expected = fixture["expected_outputs"]
+    np.testing.assert_array_equal(names, list(expected))
+    for name, meta, actual in zip(names, fixture["outputs"], outputs, strict=True):
+        dtype = np.dtype("float32" if meta["dtype"] == "bfloat16" else meta["dtype"])
+        np.testing.assert_equal(actual.dtype, dtype, err_msg=name)
+        np.testing.assert_equal(actual.shape, tuple(meta["shape"]), err_msg=name)
+        reference = np.asarray(expected[name])
+        np.testing.assert_equal(reference.shape, actual.shape, err_msg=name)
+        if dtype.kind in "biu":
+            np.testing.assert_array_equal(actual, reference, err_msg=name)
+        else:
+            np.testing.assert_allclose(actual, reference, atol=1e-4, rtol=1e-5, err_msg=name)
   PY
-
-  WEBGPU_OUTPUT_ABS_TOLERANCE = 1.0
-  WEBGPU_OUTPUT_REL_TOLERANCE = 1e-5
 
   def setup
     TestSupport.build_native_extension!
@@ -85,8 +78,9 @@ class Phase324ExamplesSubmoduleOnnxRuntimeParityTest < Minitest::Test
   end
 
   def test_all_examples_submodule_models_export_and_run_in_onnxruntime
-    specs = load_submodule_specs
-    assert_operator specs.length, :>=, 20, "expected full examples model set, got #{specs.length}"
+    specs = ExamplesBenchmarkCatalog.new(@submodule_runner).specs
+    assert_includes specs.map { |spec| spec.fetch("id") }, "video/wan2.1"
+    assert_operator specs.length, :>=, 24, "expected full examples model set, got #{specs.length}"
 
     specs.each do |spec|
       model_id = spec.fetch("id")
@@ -97,14 +91,7 @@ class Phase324ExamplesSubmoduleOnnxRuntimeParityTest < Minitest::Test
       )
       assert_equal 0, compatibility.fetch("unsupported_nodes"), "#{model_id} unsupported ops: #{compatibility.fetch('unsupported_ops').inspect}"
 
-      output_map = run_exported_onnx(payload, capture.fetch("feeds"), model_id: model_id)
-      output_names = capture.fetch("output_names")
-      expected_outputs = capture.fetch("expected_outputs")
-      resolved_pairs = resolve_output_pairs(output_names, expected_outputs, output_map)
-      max_diff = resolved_pairs.map { |pair| max_abs_diff(pair.fetch(:expected), pair.fetch(:actual)) }.max || 0.0
-      max_ref = resolved_pairs.map { |pair| max_abs_value(pair.fetch(:expected)) }.max || 0.0
-      tolerance = [WEBGPU_OUTPUT_ABS_TOLERANCE, max_ref * WEBGPU_OUTPUT_REL_TOLERANCE].max
-      assert_operator max_diff, :<=, tolerance, "#{model_id} max_diff=#{max_diff}, tolerance=#{tolerance}"
+      assert_exported_onnx(capture, model_id)
     end
   end
 
@@ -117,36 +104,6 @@ class Phase324ExamplesSubmoduleOnnxRuntimeParityTest < Minitest::Test
       "import importlib.util; raise SystemExit(0 if importlib.util.find_spec('#{name}') else 1)"
     )
     status.success?
-  end
-
-  def load_submodule_specs
-    specs = []
-    current = {}
-
-    File.foreach(@submodule_runner) do |line|
-      stripped = line.strip
-      if stripped == "{"
-        current = {}
-        next
-      end
-
-      if (id_match = line.match(/^\s*id:\s*"([^"]+)",\s*$/))
-        current["id"] = id_match[1]
-        next
-      end
-
-      if (script_match = line.match(/^\s*ruby_script:\s*"([^"]+)",\s*$/))
-        current["ruby_script"] = script_match[1]
-        next
-      end
-
-      if (stripped == "}," || stripped == "}") && current.key?("id") && current.key?("ruby_script")
-        specs << current
-        current = {}
-      end
-    end
-
-    specs
   end
 
   def capture_onnx_fixture(spec)
@@ -186,89 +143,16 @@ class Phase324ExamplesSubmoduleOnnxRuntimeParityTest < Minitest::Test
     end
   end
 
-  def run_exported_onnx(payload, feeds, model_id:)
+  def assert_exported_onnx(capture, model_id)
+    payload = capture.fetch("payload")
+    fixture = capture.slice("feeds", "expected_outputs").merge("outputs" => payload.fetch("outputs"))
     Dir.mktmpdir("phase324-onnx-#{model_id.tr('/', '_')}-") do |dir|
       onnx_path = File.join(dir, "graph.onnx")
       TestSupport.export_onnx_from_graph_ir_source(onnx_path, payload, model_name: "phase324_#{model_id.tr('/', '_')}")
-      out, err, status = Open3.capture3("python3", "-c", PY_RUN_ONNX_TYPED, onnx_path, JSON.generate(feeds))
-      assert status.success?, "onnxruntime execution failed for #{model_id}\nstdout:\n#{out}\nstderr:\n#{err}"
-      return JSON.parse(out)
-    end
-  end
-
-  def resolve_output_pairs(output_names, expected_outputs, sample_outputs)
-    sample_keys = sample_outputs.keys
-    output_names.each_with_index.map do |name, index|
-      expected = expected_outputs.fetch(name)
-      actual_key = if sample_outputs.key?(name)
-        name
-      elsif index < sample_keys.length
-        sample_keys[index]
-      else
-        nil
-      end
-      raise "missing runtime output for #{name}" if actual_key.nil?
-
-      {
-        name: name,
-        expected: expected,
-        actual: sample_outputs.fetch(actual_key)
-      }
-    end
-  end
-
-  def max_abs_diff(expected, actual)
-    if expected.is_a?(Array) && actual.is_a?(Array)
-      return 0.0 if expected.empty? && actual.empty?
-
-      length = [expected.length, actual.length].max
-      (0...length).map do |index|
-        left = expected[index]
-        right = actual[index]
-        if left.nil? || right.nil?
-          max_abs_value(left.nil? ? right : left)
-        else
-          max_abs_diff(left, right)
-        end
-      end.max || 0.0
-    elsif expected.is_a?(Hash) && actual.is_a?(Hash)
-      keys = expected.keys | actual.keys
-      keys.map do |key|
-        if !expected.key?(key) || !actual.key?(key)
-          max_abs_value(expected[key] || actual[key])
-        else
-          max_abs_diff(expected.fetch(key), actual.fetch(key))
-        end
-      end.max || 0.0
-    else
-      return max_abs_value(actual) if expected.nil?
-      return max_abs_value(expected) if actual.nil?
-
-      if expected.is_a?(Array) || expected.is_a?(Hash) || actual.is_a?(Array) || actual.is_a?(Hash)
-        return [max_abs_value(expected), max_abs_value(actual)].max
-      end
-
-      if (expected == true || expected == false || actual == true || actual == false)
-        return expected == actual ? 0.0 : 1.0
-      end
-
-      (expected.to_f - actual.to_f).abs
-    end
-  end
-
-  def max_abs_value(value)
-    if value.is_a?(Array)
-      return 0.0 if value.empty?
-
-      value.map { |item| max_abs_value(item) }.max || 0.0
-    elsif value.is_a?(Hash)
-      return 0.0 if value.empty?
-
-      value.values.map { |item| max_abs_value(item) }.max || 0.0
-    elsif value == true || value == false
-      value ? 1.0 : 0.0
-    else
-      value.to_f.abs
+      out, err, status = Open3.capture3(
+        "python3", "-c", PY_RUN_ONNX_TYPED, onnx_path, stdin_data: JSON.generate(fixture)
+      )
+      assert status.success?, "ONNX parity failed for #{model_id}\nstdout:\n#{out}\nstderr:\n#{err}"
     end
   end
 

@@ -9,6 +9,13 @@ MLX has an API to export and import functions to and from a file. This lets you
 run computations written in one MLX front-end (e.g. Ruby) in another MLX
 front-end (e.g. C++).
 
+MLX 0.33.0 stores captured constants in row-major order without strides.
+The Ruby gem makes a contiguous copy of a transposed or sliced constant
+when writing the file. When exporting from an unpatched Python 0.33.0
+installation, use ``mx.contiguous(weight)`` and evaluate the result before
+capturing it. If the original file stored a weight in the wrong order,
+export it again from the original weights.
+
 This guide walks through the basics of the MLX export API with some examples.
 To see the full list of functions check-out the :ref:`API documentation
 <export>`.

@@ -148,9 +148,10 @@ contents) inside compiled functions.
 
 .. code-block:: ruby
 
+  # docs-test: expect-error
   fun = mx.compile(->(x) do
     z = mx.negative(x)
-    puts z # Crash
+    puts z # Raises while tracing the placeholder
     mx.exp(z)
   end)
 
@@ -170,7 +171,11 @@ globally disable compilation using the :func:`disable_compile` function or
   end)
 
   mx.disable_compile()
-  fun.call(mx.array(5.0))
+  begin
+    fun.call(mx.array(5.0))
+  ensure
+    mx.enable_compile()
+  end
 
 
 Pure Functions
@@ -181,6 +186,7 @@ effects. For example:
 
 .. code-block:: ruby
 
+  # docs-test: expect-error
   state = []
 
   fun = mx.compile(->(x, y) do
@@ -190,12 +196,12 @@ effects. For example:
   end)
 
   fun.call(mx.array(1.0), mx.array(2.0))
-  # Crash!
+  # Raises because state contains a placeholder.
   puts state
 
 After the first call of ``fun``, the ``state`` list will hold a placeholder
-array. The placeholder does not have any data; it is only used to build the
-computation graph. Printing such an array results in a crash.
+array. The placeholder represents a value in the computation graph. Trying to
+print its contents raises an error.
 
 You have two options to deal with this. The first option is to simply return
 ``state`` as an output:
@@ -467,7 +473,7 @@ recompiled.
   x = mx.array(1.0)
   y = mx.array(-2.0)
 
-  # Firt call compiles the function
+  # First call compiles the function
   puts compiled_fun.call(x, y)
 
   # Second call with different shapes

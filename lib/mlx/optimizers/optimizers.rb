@@ -5,7 +5,7 @@ module MLX
     class Optimizer
       def initialize(learning_rate: 1e-3, schedulers: nil, **_kwargs)
         @initialized = false
-        @state = { "step" => 0 }
+        @state = { "step" => Core.array(0, Core.uint64) }
         @schedulers = {}
         (schedulers || {}).each { |k, v| @schedulers[k.to_s] = v }
         maybe_schedule("learning_rate", learning_rate)
@@ -20,12 +20,17 @@ module MLX
       end
 
       def init(parameters)
-        update_state_shape(parameters, @state)
-        initialize_parameter_state(parameters, @state)
+        buffer = if parameters.is_a?(Hash)
+          @state
+        else
+          @state["parameters"] ||= empty_state_like(parameters)
+        end
+        update_state_shape(parameters, buffer)
+        initialize_parameter_state(parameters, buffer)
         @initialized = true
       end
 
-      def init_single(_parameter, state)
+      def init_single(parameter, state)
         state
       end
 
@@ -35,16 +40,17 @@ module MLX
         init(gradients) unless @initialized
 
         @schedulers.each do |name, scheduler|
-          @state[name] = scheduler.call(step)
+          @state[name] = Core.asarray(scheduler.call(@state.fetch("step")))
         end
-        @state["step"] = step + 1
+        @state["step"] += 1
 
-        apply_tree(gradients, parameters, @state)
+        buffer = gradients.is_a?(Hash) ? @state : @state.fetch("parameters")
+        apply_tree(gradients, parameters, buffer)
       end
 
-      def apply_single(gradient, parameter, _state = nil)
+      def apply_single(gradient, parameter, state = nil)
         if parameter.is_a?(MLX::Core::Array) && gradient.is_a?(MLX::Core::Array)
-          MLX::Core.subtract(parameter, MLX::Core.multiply(gradient, learning_rate))
+          MLX::Core.subtract(parameter, MLX::Core.multiply(gradient, learning_rate.astype(gradient.dtype)))
         else
           parameter
         end
@@ -57,10 +63,14 @@ module MLX
       def state=(state)
         @initialized = false
         @state = state || {}
+        # Older checkpoints stored the step and learning rate as Ruby numbers.
+        @state["step"] = Core.asarray(@state.fetch("step", 0), dtype: Core.uint64)
+        self.learning_rate = @state["learning_rate"] if @state.key?("learning_rate")
       end
 
+      # Keep the Ruby counter accessor while the captured state stays on device.
       def step
-        @state["step"] || 0
+        @state.fetch("step").item
       end
 
       def learning_rate
@@ -68,7 +78,7 @@ module MLX
       end
 
       def learning_rate=(learning_rate)
-        @state["learning_rate"] = learning_rate
+        @state["learning_rate"] = Core.asarray(learning_rate)
       end
 
       protected
@@ -77,10 +87,9 @@ module MLX
         key = name.to_s
         if parameter.respond_to?(:call)
           @schedulers[key] = parameter
-          @state[key] = parameter.call(step)
-        else
-          @state[key] = parameter
+          parameter = parameter.call(@state.fetch("step"))
         end
+        @state[key] = Core.asarray(parameter)
       end
 
       private
@@ -167,9 +176,14 @@ module MLX
     end
 
     class MultiOptimizer < Optimizer
-      def initialize(optimizers, filters: [])
+      attr_reader :optimizers, :filters
+
+      # A predicate may depend on tensor values, shapes, or external state.
+      # Only reuse assignments when the caller guarantees path-only filters.
+      def initialize(optimizers, filters: [], cache_filters: false)
         super(learning_rate: 0.0)
         @state = {}
+        @cache_filters = cache_filters
         @split_filter_cache = nil
 
         if filters.length != optimizers.length - 1
@@ -212,6 +226,10 @@ module MLX
         end
       end
 
+      def step
+        @optimizers.first.step
+      end
+
       def learning_rate
         @optimizers.first&.learning_rate
       end
@@ -239,24 +257,15 @@ module MLX
       end
 
       def split_filter_assignments(flat_gradients)
-        paths = flat_gradients.map(&:first)
-        if @split_filter_cache && @split_filter_cache[:paths] == paths
-          return @split_filter_cache[:assignments]
+        if @cache_filters
+          paths = flat_gradients.map(&:first)
+          return @split_filter_cache[:assignments] if @split_filter_cache && @split_filter_cache[:paths] == paths
         end
 
-        fallback = @filters.length - 1
         assignments = flat_gradients.map do |path, grad|
-          assigned = fallback
-          @filters.each_with_index do |fn, i|
-            next unless fn.call(path, grad)
-
-            assigned = i
-            break
-          end
-          assigned
+          @filters.index { |filter| filter.call(path, grad) }
         end
-
-        @split_filter_cache = { paths: paths, assignments: assignments }
+        @split_filter_cache = { paths: paths, assignments: assignments } if @cache_filters
         assignments
       end
     end
@@ -295,7 +304,7 @@ module MLX
         end
 
         if momentum <= 0
-          return MLX::Core.subtract(parameter, MLX::Core.multiply(gradient, learning_rate))
+          return MLX::Core.subtract(parameter, MLX::Core.multiply(gradient, learning_rate.astype(gradient.dtype)))
         end
 
         velocity = MLX::Core.multiply(state.fetch("v"), momentum)
@@ -312,7 +321,7 @@ module MLX
         end
 
         state["v"] = velocity
-        MLX::Core.subtract(parameter, MLX::Core.multiply(update, learning_rate))
+        MLX::Core.subtract(parameter, MLX::Core.multiply(update, learning_rate.astype(gradient.dtype)))
       end
     end
     class RMSprop < Optimizer
@@ -326,7 +335,7 @@ module MLX
         if @alpha < 0.0
           raise ArgumentError, "RMSprop alpha should be >=0, #{@alpha} was provided instead"
         end
-        if @eps < 0.0
+        if @eps <= 0.0
           raise ArgumentError, "RMSprop epsilon should be >0, #{@eps} was provided instead"
         end
       end
@@ -347,7 +356,7 @@ module MLX
         state["v"] = velocity
 
         denom = MLX::Core.add(MLX::Core.sqrt(velocity), eps)
-        step_update = MLX::Core.divide(MLX::Core.multiply(gradient, learning_rate), denom)
+        step_update = MLX::Core.divide(MLX::Core.multiply(gradient, learning_rate.astype(gradient.dtype)), denom)
         MLX::Core.subtract(parameter, step_update)
       end
     end
@@ -357,7 +366,7 @@ module MLX
       def initialize(learning_rate: 1e-3, eps: 1e-8)
         super(learning_rate: learning_rate)
         @eps = eps
-        if @eps < 0.0
+        if @eps <= 0.0
           raise ArgumentError, "Adagrad epsilon should be >0, #{@eps} was provided instead"
         end
       end
@@ -374,7 +383,7 @@ module MLX
         state["v"] = velocity
 
         denom = MLX::Core.add(MLX::Core.sqrt(velocity), eps)
-        step_update = MLX::Core.divide(MLX::Core.multiply(gradient, learning_rate), denom)
+        step_update = MLX::Core.divide(MLX::Core.multiply(gradient, learning_rate.astype(gradient.dtype)), denom)
         MLX::Core.subtract(parameter, step_update)
       end
     end
@@ -390,7 +399,7 @@ module MLX
         if @rho < 0.0
           raise ArgumentError, "AdaDelta rho should be >=0, #{@rho} was provided instead"
         end
-        if @eps < 0.0
+        if @eps <= 0.0
           raise ArgumentError, "AdaDelta epsilon should be >0, #{@eps} was provided instead"
         end
       end
@@ -426,7 +435,7 @@ module MLX
         state["v"] = velocity
         state["u"] = update_acc
 
-        MLX::Core.subtract(parameter, MLX::Core.multiply(delta, learning_rate))
+        MLX::Core.subtract(parameter, MLX::Core.multiply(delta, learning_rate.astype(gradient.dtype)))
       end
     end
     class Adam < Optimizer
@@ -434,6 +443,11 @@ module MLX
 
       def initialize(learning_rate: 1e-3, betas: [0.9, 0.999], eps: 1e-8, bias_correction: false)
         super(learning_rate: learning_rate)
+        unless betas.size == 2 && betas.all? { |beta| beta >= 0 && beta < 1 }
+          raise ArgumentError, "expected two beta values in [0, 1)"
+        end
+        raise ArgumentError, "epsilon must be nonnegative" unless eps >= 0
+
         @betas = betas
         @eps = eps
         @bias_correction = bias_correction
@@ -457,13 +471,15 @@ module MLX
         state["v"] = v
 
         if bias_correction
-          c1 = learning_rate.to_f / (1 - (b1**step))
-          c2 = 1.0 / Math.sqrt(1 - (b2**step))
+          t = @state.fetch("step")
+          lr = learning_rate.astype(gradient.dtype)
+          c1 = (lr / (1 - b1**t)).astype(gradient.dtype)
+          c2 = Core.rsqrt(1 - b2**t).astype(gradient.dtype)
           numerator = MLX::Core.multiply(m, c1)
           denominator = MLX::Core.add(MLX::Core.multiply(MLX::Core.sqrt(v), c2), eps)
           MLX::Core.subtract(parameter, MLX::Core.divide(numerator, denominator))
         else
-          numerator = MLX::Core.multiply(m, learning_rate)
+          numerator = MLX::Core.multiply(m, learning_rate.astype(gradient.dtype))
           denominator = MLX::Core.add(MLX::Core.sqrt(v), eps)
           MLX::Core.subtract(parameter, MLX::Core.divide(numerator, denominator))
         end
@@ -489,7 +505,7 @@ module MLX
       end
 
       def apply_single(gradient, parameter, state)
-        lr = learning_rate.to_f
+        lr = learning_rate.astype(gradient.dtype)
         decayed_parameter = MLX::Core.multiply(parameter, 1 - lr * weight_decay)
         super(gradient, decayed_parameter, state)
       end
@@ -521,7 +537,7 @@ module MLX
         state["m"] = m
         state["v"] = v
 
-        numerator = MLX::Core.multiply(m, learning_rate)
+        numerator = MLX::Core.multiply(m, learning_rate.astype(gradient.dtype))
         denominator = MLX::Core.add(v, eps)
         MLX::Core.subtract(parameter, MLX::Core.divide(numerator, denominator))
       end
@@ -531,6 +547,9 @@ module MLX
 
       def initialize(learning_rate: 1e-3, betas: [0.9, 0.99], weight_decay: 0.0)
         super(learning_rate: learning_rate)
+        unless betas.size == 2 && betas.all? { |beta| beta >= 0 && beta < 1 }
+          raise ArgumentError, "expected two beta values in [0, 1)"
+        end
         @betas = betas
         @weight_decay = weight_decay
       end
@@ -556,10 +575,10 @@ module MLX
 
         updated_parameter = parameter
         if weight_decay > 0
-          updated_parameter = MLX::Core.multiply(updated_parameter, 1 - learning_rate.to_f * weight_decay)
+          updated_parameter = MLX::Core.multiply(updated_parameter, 1 - learning_rate.astype(gradient.dtype) * weight_decay)
         end
 
-        MLX::Core.subtract(updated_parameter, MLX::Core.multiply(MLX::Core.sign(c), learning_rate))
+        MLX::Core.subtract(updated_parameter, MLX::Core.multiply(MLX::Core.sign(c), learning_rate.astype(gradient.dtype)))
       end
     end
     class Adafactor < Optimizer
@@ -606,12 +625,12 @@ module MLX
         return parameter unless parameter.is_a?(MLX::Core::Array) && gradient.is_a?(MLX::Core::Array)
 
         factored = gradient.ndim >= 2
-        current_step = step.to_f
+        current_step = @state.fetch("step")
         use_first_moment = !beta_1.nil?
 
         parameter_rms = compute_rms(parameter)
         lr = compute_learning_rate(current_step, parameter_rms)
-        beta_2 = 1.0 - (current_step**decay_rate)
+        beta_2 = 1.0 - (current_step**decay_rate).astype(parameter_rms.dtype)
         update = MLX::Core.add(MLX::Core.square(gradient), eps[0])
 
         if factored
@@ -671,10 +690,11 @@ module MLX
       def compute_learning_rate(current_step, parameter_rms)
         if relative_step
           min_step = warmup_init ? 1e-6 * current_step : 1e-2
-          relative_step_size = [min_step, 1.0 / Math.sqrt(current_step)].min
+          relative_step_size = Core.minimum(min_step, Core.rsqrt(current_step))
         else
-          relative_step_size = learning_rate.to_f
+          relative_step_size = learning_rate
         end
+        relative_step_size = relative_step_size.astype(parameter_rms.dtype)
 
         parameter_scale = if scale_parameter
           floor = MLX::Core.array(eps[1].to_f, parameter_rms.dtype)
@@ -686,16 +706,11 @@ module MLX
       end
 
       def approximate_exp_moving_avg(exp_avg_sq_row, exp_avg_sq_col)
-        mean_row = if exp_avg_sq_row.ndim > 1
-          MLX::Core.expand_dims(MLX::Core.mean(exp_avg_sq_row, -1), -1)
-        else
-          MLX::Core.mean(exp_avg_sq_row)
-        end
-        r_factor = MLX::Core.rsqrt(MLX::Core.divide(exp_avg_sq_row, mean_row))
-        c_factor = MLX::Core.rsqrt(exp_avg_sq_col)
-        MLX::Core.matmul(MLX::Core.expand_dims(r_factor, -1), MLX::Core.expand_dims(c_factor, 0))
+        mean_row = Core.mean(exp_avg_sq_row, axis: -1, keepdims: true)
+        row = Core.rsqrt(exp_avg_sq_row / mean_row)
+        col = Core.rsqrt(exp_avg_sq_col)
+        Core.expand_dims(row, -1) * Core.expand_dims(col, -2)
       end
-
     end
     class Muon < Optimizer
       attr_reader :momentum, :weight_decay, :nesterov, :ns_steps
@@ -741,7 +756,7 @@ module MLX
           velocity
         end
 
-        lr = learning_rate.to_f
+        lr = learning_rate.astype(gradient.dtype)
         if update.ndim >= 2
           original_shape = update.shape
           reshape_needed = update.ndim > 2
@@ -752,10 +767,9 @@ module MLX
           end
 
           update = zeropower_via_newtonschulz5(update, steps: ns_steps)
-          update = MLX::Core.reshape(update, original_shape) if reshape_needed
-
           ratio = update.shape[-2].to_f / update.shape[-1].to_f
           lr *= Math.sqrt([1.0, ratio].max)
+          update = MLX::Core.reshape(update, original_shape) if reshape_needed
         end
 
         MLX::Core.subtract(parameter, MLX::Core.multiply(update, lr))
@@ -775,8 +789,8 @@ module MLX
         x = MLX::Core.divide(x, MLX::Core.add(MLX::Core.norm(x), 1e-7))
         steps.to_i.times do
           a_mat = MLX::Core.matmul(x, x.T)
-          b_mat = MLX::Core.addmm(MLX::Core.multiply(a_mat, b), a_mat, a_mat, 1.0, c)
-          x = MLX::Core.addmm(MLX::Core.multiply(x, a), b_mat, x, 1.0, 1.0)
+          b_mat = MLX::Core.addmm(b * a_mat, a_mat, a_mat, alpha: c)
+          x = MLX::Core.addmm(a * x, b_mat, x)
         end
 
         x = x.T if transpose_needed
@@ -785,9 +799,11 @@ module MLX
     end
 
     def self.clip_grad_norm(grads, max_norm)
+      raise ArgumentError, "max_norm must be nonnegative" if max_norm.negative?
+
       norm_squared = MLX::Utils.tree_reduce(
         lambda do |acc, grad|
-          MLX::Core.add(acc, MLX::Core.sum(MLX::Core.square(grad)))
+          acc + grad.astype(MLX::Core.float32).square.sum
         end,
         grads,
         MLX::Core.array(0.0, MLX::Core.float32)
@@ -801,7 +817,9 @@ module MLX
         one
       )
 
-      clipped = MLX::Utils.tree_map(lambda { |g| MLX::Core.multiply(g, normalizer) }, grads)
+      clipped = MLX::Utils.tree_map(
+        ->(g) { (g.astype(MLX::Core.float32) * normalizer).astype(g.dtype) }, grads
+      )
       [clipped, total_norm]
     end
   end

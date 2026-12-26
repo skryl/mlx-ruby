@@ -39,7 +39,6 @@ class Phase263TransformCacheKeyNoMarshalPerfTest < Minitest::Test
   end
 
   def test_compile_cache_key_does_not_use_marshal_dump
-    skip("pending: timeout-sensitive parity coverage; re-enable in final CI")
     fn = lambda { |x| MLX::Core.add(x, 1.0) }
     compiled = MLX::Core.compile(fn)
 
@@ -50,7 +49,6 @@ class Phase263TransformCacheKeyNoMarshalPerfTest < Minitest::Test
   end
 
   def test_checkpoint_cache_key_does_not_use_marshal_dump
-    skip("pending: timeout-sensitive parity coverage; re-enable in final CI")
     fn = lambda { |x| MLX::Core.add(x, 2.0) }
     checkpointed = MLX::Core.checkpoint(fn)
 

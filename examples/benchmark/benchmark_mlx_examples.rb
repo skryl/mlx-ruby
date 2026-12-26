@@ -1,6 +1,5 @@
 # frozen_string_literal: true
 
-require "digest"
 require "json"
 require "open3"
 require "rbconfig"
@@ -8,6 +7,7 @@ require "shellwords"
 require "stringio"
 require "timeout"
 require "tmpdir"
+require_relative "benchmark_mlx_examples/catalog"
 
 EXAMPLES_ADAPTER_LIB_ROOT = File.expand_path("../../lib", __dir__)
 $LOAD_PATH.unshift(EXAMPLES_ADAPTER_LIB_ROOT) unless $LOAD_PATH.include?(EXAMPLES_ADAPTER_LIB_ROOT)
@@ -15,18 +15,6 @@ require "mlx"
 
 class ExamplesModelsBenchmarkAdapter
   PARITY_KEYS = %w[input_shape_match input_content_match output_shape_match output_content_match].freeze
-  EXTRA_PYTHON_PACKAGES = %w[
-    mlx
-    numpy
-    transformers
-    huggingface_hub
-    tqdm
-    sentencepiece
-    protobuf
-    Pillow
-    tiktoken
-  ].freeze
-  PREFERRED_PYTHON = %w[python3.12 python3.11 python3.10 python3 python].freeze
   WEBGPU_OUTPUT_ABS_TOLERANCE = 1.0
   WEBGPU_OUTPUT_REL_TOLERANCE = 1e-5
 
@@ -62,8 +50,7 @@ class ExamplesModelsBenchmarkAdapter
   def run(models:, print_summary: true)
     ensure_submodule_present!
     ensure_helpers_present!
-    @specs = parse_model_specs
-    @specs_by_id = @specs.each_with_object({}) { |spec, out| out[spec.fetch("id")] = spec }
+    @specs_by_id = catalog.specs.to_h { |spec| [spec.fetch("id"), spec] }
 
     unknown = models.reject { |model_id| @specs_by_id.key?(model_id) }
     raise ArgumentError, "Unknown examples model(s): #{unknown.join(', ')}" unless unknown.empty?
@@ -116,8 +103,7 @@ class ExamplesModelsBenchmarkAdapter
   )
     ensure_submodule_present!
     ensure_helpers_present!
-    @specs = parse_model_specs
-    @specs_by_id = @specs.each_with_object({}) { |spec, out| out[spec.fetch("id")] = spec }
+    @specs_by_id = catalog.specs.to_h { |spec| [spec.fetch("id"), spec] }
 
     unknown = models.reject { |model_id| @specs_by_id.key?(model_id) }
     raise ArgumentError, "Unknown examples model(s): #{unknown.join(', ')}" unless unknown.empty?
@@ -238,91 +224,20 @@ class ExamplesModelsBenchmarkAdapter
     raise "Examples benchmark helper files missing:\n#{missing.join("\n")}"
   end
 
-  def parse_model_specs
-    runner_path = File.join(@submodule_root, "benchmark", "runner.rb")
-    specs = []
-    current = {}
-    File.foreach(runner_path) do |line|
-      stripped = line.strip
-      if stripped == "{"
-        current = {}
-        next
-      end
-
-      id_match = line.match(/^\s*id:\s*"([^"]+)",\s*$/)
-      if id_match
-        current["id"] = id_match[1]
-        next
-      end
-
-      script_match = line.match(/^\s*ruby_script:\s*"([^"]+)",\s*$/)
-      if script_match
-        current["ruby_script"] = script_match[1]
-        next
-      end
-
-      if (stripped == "}," || stripped == "}") && current.key?("id") && current.key?("ruby_script")
-        specs << current
-        current = {}
-      end
-    end
-
-    raise "Failed to parse model specs from #{runner_path}" if specs.empty?
-
-    specs
+  def catalog
+    @catalog ||= ExamplesBenchmarkCatalog.new(File.join(@submodule_root, "benchmark", "runner.rb"))
   end
 
   def resolve_python_command
     explicit = @python_bin.to_s.strip
-    unless explicit.empty?
-      command = Shellwords.split(explicit)
-      return command if executable_python?(command)
+    return [catalog.python] if explicit.empty?
 
-      raise "PYTHON_BIN/PYTHON command is not executable: #{explicit.inspect}"
-    end
+    command = File.executable?(explicit) ? [explicit] : Shellwords.split(explicit)
+    check = "import sys; sys.exit(sys.version_info < (3, 11))"
+    result = run_capture(command + ["-c", check], chdir: @submodule_root, env: @env, timeout: 30)
+    return command if result.fetch(:status).zero?
 
-    existing_venv = Dir.glob(File.join(@submodule_root, "tmp", "benchmark", ".venv_*", "bin", "python")).sort.last
-    return [existing_venv] if existing_venv && File.executable?(existing_venv)
-
-    ensure_local_python_environment!
-  end
-
-  def ensure_local_python_environment!
-    base = PREFERRED_PYTHON.map { |candidate| [candidate] }.find { |command| executable_python?(command) }
-    raise "Could not locate a Python executable (tried: #{PREFERRED_PYTHON.join(', ')})" if base.nil?
-
-    venv_dir = File.join(@submodule_root, "tmp", "benchmark", ".venv_local_adapter")
-    venv_python = File.join(venv_dir, "bin", "python")
-    unless File.exist?(venv_python)
-      run_command!(base + ["-m", "venv", venv_dir], chdir: @submodule_root, env: @env, timeout: 600, label: "create examples venv")
-    end
-
-    stamp_path = File.join(venv_dir, ".adapter_deps.sha256")
-    digest = Digest::SHA256.hexdigest(EXTRA_PYTHON_PACKAGES.join(","))
-    unless File.exist?(stamp_path) && File.read(stamp_path).strip == digest
-      run_command!(
-        [venv_python, "-m", "pip", "install", "--upgrade", "pip", "setuptools", "wheel"],
-        chdir: @submodule_root,
-        env: @env,
-        timeout: 1200,
-        label: "upgrade pip"
-      )
-      run_command!(
-        [venv_python, "-m", "pip", "install", *EXTRA_PYTHON_PACKAGES],
-        chdir: @submodule_root,
-        env: @env,
-        timeout: 1800,
-        label: "install examples benchmark python dependencies"
-      )
-      File.write(stamp_path, "#{digest}\n")
-    end
-
-    [venv_python]
-  end
-
-  def executable_python?(command)
-    result = run_capture(command + ["-c", "import sys"], chdir: @submodule_root, env: @env, timeout: 30)
-    result.fetch(:status).zero?
+    raise "PYTHON_BIN/PYTHON must run Python 3.11 or newer: #{explicit.inspect}"
   end
 
   def run_python_model(model_id)
@@ -699,13 +614,6 @@ class ExamplesModelsBenchmarkAdapter
     return "n/a" if value.nil?
 
     format("%.6f", value)
-  end
-
-  def run_command!(command, chdir:, env:, timeout:, label:)
-    result = run_capture(command, chdir: chdir, env: env, timeout: timeout)
-    return if result.fetch(:status).zero?
-
-    raise "#{label} failed:\nstdout:\n#{result.fetch(:stdout)}\nstderr:\n#{result.fetch(:stderr)}"
   end
 
   def run_capture(command, chdir:, env:, timeout:)

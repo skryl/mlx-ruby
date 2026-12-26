@@ -18,7 +18,7 @@ class Phase218DistributedConfigMainParityTest < Minitest::Test
       alias_method :_phase218_prepare_ethernet_hostfile, :prepare_ethernet_hostfile
       alias_method :_phase218_prepare_tb_hostfile, :prepare_tb_hostfile
 
-      define_method(:check_ssh_connections) do |hosts, runner: nil|
+      define_method(:check_ssh_connections) do |hosts, ignore_unreachable: false, runner: nil|
         _ = runner
         @phase218_last_hosts = hosts
         hosts.map { SSHInfo.new(can_ssh: true, has_sudo: true) }

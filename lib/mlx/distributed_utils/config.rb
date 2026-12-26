@@ -329,7 +329,7 @@ module MLX
         has_ring
       end
 
-      def check_ssh_connections(hosts, runner: nil)
+      def check_ssh_connections(hosts, ignore_unreachable: false, runner: nil)
         infos = hosts.map do |host|
           ssh_result = run_command(
             [
@@ -367,7 +367,7 @@ module MLX
           SSHInfo.new(can_ssh: can_ssh, has_sudo: has_sudo)
         end
 
-        unless infos.all?(&:can_ssh)
+        unless ignore_unreachable || infos.all?(&:can_ssh)
           bad_hosts = hosts.zip(infos).filter_map { |host, info| host.ssh_hostname unless info.can_ssh }
           raise ArgumentError, "Could not ssh to the following hosts: #{bad_hosts.join(', ')}"
         end
@@ -410,12 +410,18 @@ module MLX
         log(cfg_arg(args, :verbose, false), "Prepare a jaccl hostfile")
         add_ips(hosts, verbose: cfg_arg(args, :verbose, false), runner: runner)
 
+        # JACCL uses the same number of parallel links for every pair.
+        counts = hosts.each_index.to_a.permutation(2).map { |i, j| ips.ips.fetch([i, j], []).size }
+        count = counts.min || 0
+        raise ArgumentError, "JACCL requires a link between each pair of hosts" if !counts.empty? && count.zero?
+
         jaccl_hosts = hosts.each_with_index.map do |host, i|
           rdma = hosts.each_index.map do |j|
             if i == j
               nil
             else
-              "rdma_#{ips.ips[[i, j]][0][0]}"
+              devices = ips.ips.fetch([i, j]).first(count).map { |iface, _| "rdma_#{iface}" }
+              count == 1 ? devices.first : devices
             end
           end
           Host.new(rank: i, ssh_hostname: host.ssh_hostname, ips: host.ips, rdma: rdma)
@@ -442,11 +448,12 @@ module MLX
           host = hosts[node]
           peer_left = ring_nodes[i - 1]
           peer_right = ring_nodes[(i + 1) % num_nodes]
-          rdmas = hosts.each_index.map do |j|
+          # The hostfile is in ring order, while addresses use original host indices.
+          rdmas = ring_nodes.map do |j|
             if j != peer_left && j != peer_right
               nil
             else
-              rdma_values = count.times.map { |c| "rdma_#{ips.ips[[i, j]][c][0]}" }
+              rdma_values = count.times.map { |c| "rdma_#{ips.ips.fetch([node, j]).fetch(c)[0]}" }
               count == 1 ? rdma_values[0] : rdma_values
             end
           end
@@ -519,6 +526,7 @@ module MLX
           over: "thunderbolt",
           output_hostfile: nil,
           auto_setup: nil,
+          ignore_unreachable: false,
           dot: false,
           backend: nil,
           env: []
@@ -531,6 +539,7 @@ module MLX
           o.on("--over TYPE") { |v| opts[:over] = v }
           o.on("--output-hostfile FILE") { |v| opts[:output_hostfile] = v }
           o.on("--auto-setup") { opts[:auto_setup] = true }
+          o.on("--ignore-unreachable") { opts[:ignore_unreachable] = true }
           o.on("--no-auto-setup") { opts[:auto_setup] = false }
           o.on("--dot") { opts[:dot] = true }
           o.on("--backend BACKEND") { |v| opts[:backend] = v }
@@ -545,7 +554,13 @@ module MLX
         end
 
         log(opts[:verbose], "Checking for ssh access for #{hosts.map(&:ssh_hostname).join(', ')}")
-        sshinfo = check_ssh_connections(hosts, runner: runner)
+        sshinfo = check_ssh_connections(hosts, ignore_unreachable: opts[:ignore_unreachable], runner: runner)
+        if opts[:ignore_unreachable]
+          hosts = hosts.zip(sshinfo).filter_map { |host, info| host if info.can_ssh }
+          hosts = hosts.each_with_index.map { |host, rank| host.with(rank: rank) }
+          sshinfo = sshinfo.select(&:can_ssh)
+        end
+        raise ArgumentError, "No reachable hosts" if hosts.empty?
 
         args = opts
         if opts[:over] == "ethernet"
@@ -555,7 +570,6 @@ module MLX
         end
         0
       end
-      private :config_main
 
       private
 
@@ -563,7 +577,7 @@ module MLX
         if args.respond_to?(key)
           value = args.public_send(key)
           value.nil? ? default : value
-        elsif args.respond_to?(:[])
+        elsif args.is_a?(Hash)
           value = args[key]
           value.nil? ? default : value
         else

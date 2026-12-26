@@ -3,6 +3,7 @@
 require "json"
 require "open3"
 require_relative "test_helper"
+require_relative "../../../examples/benchmark/benchmark_mlx_examples/catalog"
 
 class Phase323ExamplesSubmoduleFullExportParityTest < Minitest::Test
   def self.current_test_timeout_seconds
@@ -19,7 +20,8 @@ class Phase323ExamplesSubmoduleFullExportParityTest < Minitest::Test
   def test_all_submodule_models_are_webgpu_export_compatible
     skip "mlx-ruby-examples submodule is not available" unless File.exist?(@submodule_runner)
 
-    expected_models = load_model_ids
+    expected_models = ExamplesBenchmarkCatalog.new(@submodule_runner).specs.map { |spec| spec.fetch("id") }
+    assert_includes expected_models, "video/wan2.1"
     stdout, stderr, status = Open3.capture3("ruby", @tool)
     assert status.success?, "tool failed\nstdout:\n#{stdout}\nstderr:\n#{stderr}"
     assert File.exist?(@out_file), "missing artifact at #{@out_file}"
@@ -35,16 +37,5 @@ class Phase323ExamplesSubmoduleFullExportParityTest < Minitest::Test
     expected_models.each do |model|
       assert_equal 0, unsupported_nodes.fetch(model), "#{model} had unsupported nodes"
     end
-  end
-
-  private
-
-  def load_model_ids
-    ids = []
-    File.foreach(@submodule_runner) do |line|
-      match = line.match(/^\s*id:\s*"([^"]+)",\s*$/)
-      ids << match[1] if match
-    end
-    ids
   end
 end

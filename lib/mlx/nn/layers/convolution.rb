@@ -2,7 +2,11 @@
 
 module MLX
   module NN
+    # Spatial tuples are configuration. Assigning them through Module's
+    # dynamic writer would turn them into containers of model parameters.
     class Conv1d < Module
+      attr_accessor :stride, :padding, :dilation, :groups
+
       def initialize(
         in_channels,
         out_channels,
@@ -20,7 +24,7 @@ module MLX
                 "The number of input channels (#{in_channels}) must be divisible by the number of groups (#{groups})"
         end
 
-        scale = Math.sqrt(1.0 / (in_channels * kernel_size))
+        scale = Math.sqrt(1.0 / ((in_channels / groups) * kernel_size))
         self.weight = MLX::Core.uniform([out_channels, kernel_size, in_channels / groups], -scale, scale)
         self.bias = MLX::Core.zeros([out_channels], MLX::Core.float32) if bias
 
@@ -37,6 +41,8 @@ module MLX
     end
 
     class Conv2d < Module
+      attr_accessor :stride, :padding, :dilation, :groups
+
       def initialize(
         in_channels,
         out_channels,
@@ -58,7 +64,7 @@ module MLX
         stride = pair(stride)
         padding = pair(padding)
 
-        scale = Math.sqrt(1.0 / (in_channels * kernel_size[0] * kernel_size[1]))
+        scale = Math.sqrt(1.0 / ((in_channels / groups) * kernel_size[0] * kernel_size[1]))
         self.weight = MLX::Core.uniform([out_channels, *kernel_size, in_channels / groups], -scale, scale)
         self.bias = MLX::Core.zeros([out_channels], MLX::Core.float32) if bias
 
@@ -81,6 +87,8 @@ module MLX
     end
 
     class Conv3d < Module
+      attr_accessor :stride, :padding, :dilation
+
       def initialize(
         in_channels,
         out_channels,

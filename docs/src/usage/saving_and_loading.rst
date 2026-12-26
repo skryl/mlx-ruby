@@ -32,50 +32,63 @@ MLX supports multiple array serialization formats.
      - :func:`save_gguf`
      - Multiple arrays
 
-The :func:`load` function will load any of the supported serialization
-formats. It determines the format from the extensions. The output of
-:func:`load` depends on the format.
+Use ``MLX::Core.load`` for all four formats. A path supplies the file
+extension. For a binary IO without a filename, pass ``format:``.
+NPY returns a single array. NPZ, safetensors and GGUF return a hash of
+named arrays. Only GGUF requires a filesystem path.
 
-Here's an example of saving a single array to a file:
+NPY and NPZ
+-----------
 
-.. code-block:: shell
+.. code-block:: ruby
 
-   >>> a = mx.array([1.0])
-   >>> mx.save("array", a)
+   require "mlx"
+   require "stringio"
+   mx = MLX::Core
+   x = mx.arange(4)
+   file = StringIO.new("".b)
+   mx.save(file, x)
+   file.rewind
+   raise unless mx.array_equal(mx.load(file, format: "npy"), x)
 
-The array ``a`` will be saved in the file ``array.npy`` (notice the extension
-is automatically added). Including the extension is optional; if it is missing
-it will be added. You can load the array with:
+``savez`` and ``savez_compressed`` assign names like ``arr_0`` to
+positional arrays. Keyword arguments supply explicit names. The archive
+uses Python 3's standard ``zipfile`` module. Set ``PYTHON`` to choose an
+interpreter.
 
-.. code-block:: shell
+.. code-block:: ruby
 
-   >>> mx.load("array.npy")
-   array([1], dtype=float32)
+   require "mlx"
+   require "tmpdir"
+   mx = MLX::Core
+   Dir.mktmpdir do |dir|
+     path = File.join(dir, "weights.npz")
+     x = mx.arange(4)
+     mx.savez_compressed(path, x, bias: x + 1)
+     weights = mx.load(path)
+     raise unless mx.array_equal(weights.fetch("arr_0"), x)
+     raise unless mx.array_equal(weights.fetch("bias"), x + 1)
+   end
 
-Here's an example of saving several arrays to a single file:
+Safetensors and GGUF
+--------------------
 
-.. code-block:: shell
+Supply a hash of named arrays and an optional metadata hash.
+``return_metadata: true`` returns both hashes. Safetensors metadata
+keys and values must be strings.
 
-   >>> a = mx.array([1.0])
-   >>> b = mx.array([2.0])
-   >>> mx.savez("arrays", a, b=b)
+.. code-block:: ruby
 
-For compatibility with :func:`numpy.savez` the MLX :func:`savez` takes arrays
-as arguments. If the keywords are missing, then default names will be
-provided. This can be loaded with:
+   require "mlx"
+   require "stringio"
+   mx = MLX::Core
+   output = StringIO.new("".b)
+   mx.save_safetensors(output, {"w" => mx.ones([2, 3])}, metadata: {"model" => "demo"})
+   output.rewind
+   weights, info = mx.load(output, format: "safetensors", return_metadata: true)
+   raise unless weights.fetch("w").shape == [2, 3] && info.fetch("model") == "demo"
 
-.. code-block:: shell
-
-   >>> mx.load("arrays.npz")
-   {'b': array([2], dtype=float32), 'arr_0': array([1], dtype=float32)}
-
-In this case :func:`load` returns a dictionary of names to arrays.
-
-The functions :func:`save_safetensors` and :func:`save_gguf` are similar to
-:func:`savez`, but they take as input a :obj:`dict` of string names to arrays:
-
-.. code-block:: shell
-
-   >>> a = mx.array([1.0])
-   >>> b = mx.array([2.0])
-   >>> mx.save_safetensors("arrays", {"a": a, "b": b})
+Use ``mx.save_gguf(path, weights, metadata: info)`` to write GGUF.
+GGUF is enabled by default. Setting ``MLX_BUILD_GGUF=OFF`` at build time
+omits it. Ruby's ``Marshal.dump`` and ``Marshal.load`` also preserve
+array shape, dtype and data for trusted Ruby inputs.

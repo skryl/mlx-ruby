@@ -15,6 +15,7 @@ Layers
    AvgPool2d
    AvgPool3d
    BatchNorm
+   Bilinear
    CELU
    Conv1d
    Conv2d
@@ -25,15 +26,16 @@ Layers
    Dropout
    Dropout2d
    Dropout3d
-   Embedding
    ELU
+   Embedding
    GELU
    GLU
    GroupNorm
    GRU
    HardShrink
-   HardTanh
    Hardswish
+   HardTanh
+   Identity
    InstanceNorm
    LayerNorm
    LeakyReLU
@@ -47,14 +49,15 @@ Layers
    Mish
    MultiHeadAttention
    PReLU
+   QQLinear
    QuantizedAllToShardedLinear
    QuantizedEmbedding
    QuantizedLinear
    QuantizedShardedToAllLinear
-   RMSNorm
    ReLU
    ReLU2
    ReLU6
+   RMSNorm
    RNN
    RoPE
    SELU
@@ -63,12 +66,16 @@ Layers
    Sigmoid
    SiLU
    SinusoidalPositionalEncoding
+   Softmax
    Softmin
+   Softplus
    Softshrink
    Softsign
-   Softmax
-   Softplus
    Step
    Tanh
    Transformer
+   TransformerDecoder
+   TransformerDecoderLayer
+   TransformerEncoder
+   TransformerEncoderLayer
    Upsample

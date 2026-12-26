@@ -12,8 +12,8 @@ simple functions.
    :toctree: _autosummary_functions
    :template: nn-module-template.rst
 
-   elu
    celu
+   elu
    gelu
    gelu_approx
    gelu_fast_approx
@@ -36,5 +36,6 @@ simple functions.
    softmin
    softplus
    softshrink
+   softsign
    step
    tanh

@@ -1,6 +1,6 @@
 ---
 format: mlx_parity_phase_manifest_v1
-generated_at: '2026-02-23T22:56:31Z'
+generated_at: '2026-12-26T11:35:22Z'
 phases:
   '0':
     file: test/parity/phase0_manifest_test.rb
@@ -1120,6 +1120,7 @@ phases:
     file: test/parity/phase276_blocking_io_gvl_release_perf_test.rb
     domain: perf
     methods:
+    - test_core_clear_streams_releases_gvl
     - test_core_load_npy_branch_releases_gvl
     - test_core_save_releases_gvl
     - test_core_synchronize_releases_gvl

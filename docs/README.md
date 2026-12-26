@@ -1,54 +1,25 @@
-## Build the Docs
+# MLX Ruby documentation
 
-### Setup (do once)
+Start with the [installation guide](src/install.rst), [first array and gradient](src/usage/quick_start.rst) or [upgrade guide for 0.33](src/usage/upgrading.rst). The [Ruby API reference](src/ruby/api_reference.rst) maps Python modules to their Ruby counterparts.
 
-Install Doxygen:
+## Build a local copy
 
-```
-brew install doxygen
-```
-
-Install Ruby packages:
-
-```
-bundle install
-```
-
-### Build
-
-Build the docs from the repository root:
-
-```
-bundle exec rake docs:build
-```
-
-View the docs by running a server in `docs/build/html/`:
+Run these commands from the repository root. Use the [native build prerequisites](src/install.rst) for your platform, plus Doxygen, Python 3.12 with venv support, and Make. The documentation uses Python for Sphinx, Breathe and the upstream MLX API signatures.
 
 ```sh
-ruby -run -e httpd docs/build/html -p <port>
-```
-
-and point your browser to `http://localhost:<port>`.
-
-### Push to GitHub Pages
-
-Check-out the `gh-pages` branch (`git switch gh-pages`) and build
-the docs. Then force add the `build/html` directory:
-
-`git add -f build/html`
-
-Commit and push the changes to the `gh-pages` branch.
-
-## Doc Development Setup
-
-To enable live refresh of docs while writing:
-
-Install sphinx autobuild
-```
+git submodule update --init submodules/mlx submodules/mlx-onnx
 bundle install
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install -r requirements.txt
+bundle exec rake docs:build
+python -m http.server 8000 --bind 127.0.0.1 --directory docs/build/html
 ```
 
-Run auto build on docs/src folder
-```
-bundle exec rake docs:watch
-```
+Open [the local guide](http://127.0.0.1:8000/). The build generates C++ XML with Doxygen and renders the HTML with Sphinx. To preview a change to an existing page after the initial build, keep the virtual environment active and run `make -C docs html`.
+
+## Edit and publish
+
+Edit the reStructuredText files in [src](src). Add new pages to the appropriate table of contents in [src/index.rst](src/index.rst). Keep Ruby examples runnable with `require "mlx"` and use `MLX::Core` for array operations. Explain any dependencies on generated weights or a particular device.
+
+The [Documentation workflow](../.github/workflows/documentation.yml) builds the site and browser demos when documentation changes reach `main`. GitHub Pages deploys that build. Keep generated HTML and XML out of source control.

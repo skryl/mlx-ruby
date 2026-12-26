@@ -24,7 +24,8 @@ module MLX
 
           @groups << {
             optimizer: optimizer,
-            filter: matcher_lambda(matcher)
+            filter: matcher_lambda(matcher),
+            path_only: !matcher.is_a?(Proc)
           }
           optimizer
         end
@@ -36,9 +37,11 @@ module MLX
 
           return @groups.first[:optimizer] if @groups.length == 1
 
+          groups = @groups[0...-1]
           MLX::Optimizers::MultiOptimizer.new(
             @groups.map { |entry| entry[:optimizer] },
-            filters: @groups[0...-1].map { |entry| entry[:filter] }
+            filters: groups.map { |entry| entry[:filter] },
+            cache_filters: groups.all? { |entry| entry[:path_only] }
           )
         end
 

@@ -57,6 +57,34 @@ class Phase309ExportOnnxWebgpuHarnessParityTest < Minitest::Test
     end
   end
 
+  def test_harness_consumes_a_nonseekable_source_only_once
+    payload = sample_payload
+    reader, writer = IO.pipe
+    writer.write(JSON.generate(payload))
+    writer.close
+    Dir.mktmpdir do |dir|
+      manifest = MLX::ONNX::WebGPUHarness.export_onnx_webgpu_harness(dir, reader)
+      assert_equal payload.fetch("inputs"), manifest.fetch("inputs")
+      assert reader.eof?
+      assert File.size?(File.join(dir, "model.onnx"))
+    end
+  ensure
+    reader&.close
+    writer&.close
+  end
+
+  def test_binary_export_yields_the_input_specs_and_returns_the_path
+    payload = sample_payload
+    expected = JSON.parse(MLX::ONNX.graph_ir_to_onnx_json(payload)).fetch("graph").fetch("inputs")
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, "model.onnx")
+      inputs = []
+      written = MLX::ONNX.graph_ir_to_onnx(path, payload) { |specs| inputs << specs }
+      assert_equal path, written
+      assert_equal [expected], inputs
+    end
+  end
+
   private
 
   def python_module_available?(name)

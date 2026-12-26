@@ -104,7 +104,7 @@ distributed_checks << run_check("config_main_dispatch_ethernet") do
   end
   begin
     singleton.class_eval do
-      define_method(:check_ssh_connections) do |hosts, runner: nil|
+      define_method(:check_ssh_connections) do |hosts, ignore_unreachable: false, runner: nil|
         _ = runner
         hosts.map { MLX::DistributedUtils::SSHInfo.new(can_ssh: true, has_sudo: true) }
       end

@@ -1,29 +1,26 @@
-MLX
-===
+MLX for Ruby
+============
 
-MLX is a NumPy-like array framework designed for efficient and flexible machine
-learning on Apple silicon, brought to you by Apple machine learning research.
+The ``mlx`` gem lets you build arrays, differentiate Ruby functions and train
+neural networks with the native MLX runtime. Version 0.33.0 targets the
+`MLX 0.33.0 release <https://github.com/ml-explore/mlx/tree/v0.33.0>`_.
+You can run a Ruby model without a Python interpreter.
 
-The Ruby API closely follows NumPy with a few exceptions. MLX also has a
-fully featured C++ API which closely follows the Ruby API.
+Start with :doc:`installation <install>` and the :doc:`quick start <usage/quick_start>`.
+If you already use MLX, see :doc:`usage/upgrading` for changes to dtypes,
+sorting, optimizer state and saved functions.
 
-The main differences between MLX and NumPy are:
+* Use :doc:`ruby/api_reference` to find a Python operation in Ruby.
+* Read :doc:`usage/indexing` to translate slices and indexed updates.
+* Use :doc:`usage/using_streams` to choose CPU or Metal for an operation.
+* Follow :doc:`onnx_webgpu/index` to export a model and check its predictions.
+* Explore the `paired Ruby and DSL examples <https://github.com/skryl/mlx-ruby-examples>`_
+  or `load a language model <https://github.com/skryl/mlx-ruby-lm>`_.
 
- - **Composable function transformations**: MLX has composable function
-   transformations for automatic differentiation, automatic vectorization,
-   and computation graph optimization.
- - **Lazy computation**: Computations in MLX are lazy. Arrays are only
-   materialized when needed.
- - **Multi-device**: Operations can run on any of the supported devices (CPU,
-   GPU, ...)
-
-The design of MLX is inspired by frameworks like `PyTorch
-<https://pytorch.org/>`_, `Jax <https://github.com/google/jax>`_, and
-`ArrayFire <https://arrayfire.org/>`_. A notable difference from these
-frameworks and MLX is the *unified memory model*. Arrays in MLX live in shared
-memory. Operations on MLX arrays can be performed on any of the supported
-device types without performing data copies. Currently supported device types
-are the CPU and GPU.
+MLX records operations as a graph and evaluates results when you request them.
+The same graph can combine operations on different devices. On Apple silicon,
+CPU and GPU share memory, so you can select a device for each operation
+without manually copying its inputs.
 
 .. toctree::
    :caption: Install
@@ -32,10 +29,11 @@ are the CPU and GPU.
    install
 
 .. toctree::
-   :caption: Usage 
+   :caption: Usage
    :maxdepth: 1
 
    usage/quick_start
+   usage/upgrading
    usage/lazy_evaluation
    usage/unified_memory
    usage/indexing
@@ -48,7 +46,7 @@ are the CPU and GPU.
    usage/export
 
 .. toctree::
-   :caption: Onnx/WebGPU Support
+   :caption: ONNX and WebGPU
    :maxdepth: 1
 
    onnx_webgpu/index

@@ -5,6 +5,7 @@ require "json"
 require "pathname"
 require "time"
 require_relative "report_paths"
+require_relative "core_bindings"
 
 REPO_ROOT = ParityReportPaths.repo_root.freeze
 PARITY_REPORTS_ROOT = ParityReportPaths.generated_root.freeze
@@ -72,15 +73,13 @@ def python_core_singleton_methods
   return [] unless PYTHON_SRC_ROOT&.directory?
 
   Dir.glob(PYTHON_SRC_ROOT.join("*.cpp")).flat_map do |path|
-    scan_regex(path, /m\.def\(\s*(?:\n\s*)*"([^"]+)"/m)
+    CoreBindings.names(File.read(path))
   end.uniq.sort
 end
 
 def ruby_core_singleton_methods
-  scan_regex(
-    RUBY_NATIVE_CPP,
-    /rb_define_singleton_method\(\s*mCore,\s*"([^"]+)"/m
-  )
+  native = scan_regex(RUBY_NATIVE_CPP, /rb_define_singleton_method\(\s*mCore,\s*"([^"]+)"/m)
+  (native | CoreBindings.methods_for(PYTHON_SRC_ROOT).keys).sort
 end
 
 def ruby_array_instance_methods

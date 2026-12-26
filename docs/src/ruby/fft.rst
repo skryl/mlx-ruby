@@ -22,3 +22,9 @@ FFT
   irfftn
   fftshift
   ifftshift
+  fftfreq
+  hfft
+  ihfft
+  istft
+  rfftfreq
+  stft
