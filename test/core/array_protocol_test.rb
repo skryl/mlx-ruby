@@ -100,6 +100,46 @@ class ArrayProtocolTest < Minitest::Test
     assert_equal [3.0], grad.call(a).to_a
   end
 
+  def test_buffer_retains_the_original_view_and_releases_slices
+    x = M.arange(6).reshape(2, 3).T
+    buffer = x.__buffer__
+    assert_instance_of IO::Buffer, buffer
+    assert buffer.external?
+    assert buffer.locked?
+    assert buffer.readonly?
+    assert_equal x.nbytes, buffer.size
+    assert_raises(IO::Buffer::LockedError) { buffer.transfer }
+    slice = buffer.slice(4, 8)
+    x[0] = [8, 9]
+    GC.start
+    GC.compact
+    assert_equal [0, 3, 1, 4, 2, 5], buffer.get_string.unpack("l*")
+    assert_equal [3, 1], slice.get_string.unpack("l*")
+    assert_raises(ArgumentError) { @x.__release_buffer__(buffer) }
+    x.__release_buffer__(buffer)
+    assert buffer.null?
+    refute slice.valid?
+    assert_raises(IO::Buffer::InvalidatedError) { slice.get_string }
+    assert_equal 0, M.zeros([2, 0]).to_buffer(&:size)
+  end
+
+  def test_scoped_writable_buffer_uses_copy_on_write
+    old = @x + 1
+    access = nil
+    assert_raises(ArgumentError) do
+      @x.to_buffer(writable: true) do |buffer|
+        access = buffer
+        refute buffer.readonly?
+        buffer.set_string([42].pack("l"), 0)
+        raise ArgumentError, "end scope"
+      end
+    end
+    assert access.null?
+    assert_equal [42, 2, 3], @x.to_a
+    assert_equal [2, 3, 4], old.to_a
+    assert_raises(FrozenError) { @x.freeze.to_buffer(writable: true) }
+  end
+
   def test_marshal_preserves_bytes_dtype_and_shape
     M.stream(M.cpu) do
       %i[bool_ uint8 uint16 uint32 uint64 int8 int16 int32 int64 float16 bfloat16 float32 float64 complex64].each do |name|

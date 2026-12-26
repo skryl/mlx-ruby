@@ -51,6 +51,21 @@ module MLX
         Core.asarray(self, dtype: dtype, copy: copy)
       end
 
+      def __buffer__(flags = 0)
+        native_buffer((Integer(flags) & 1) != 0)
+      end
+
+      def to_buffer(writable: false)
+        buffer = native_buffer(writable)
+        return buffer unless block_given?
+
+        begin
+          yield buffer
+        ensure
+          __release_buffer__(buffer)
+        end
+      end
+
       def initialize_copy(source)
         super
         replace_array(source)

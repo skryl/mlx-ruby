@@ -1,4 +1,5 @@
 #include <ruby.h>
+#include <ruby/io/buffer.h>
 #include <ruby/thread.h>
 
 #include <algorithm>
@@ -8831,6 +8832,55 @@ static VALUE array_bytes(VALUE self) {
   });
 }
 
+// A Ruby IO::Buffer is linear. Pack views into C order if necessary and
+// retain an independent descriptor for the lifetime of the external buffer.
+// Locking prevents #transfer or #resize from separating the pointer from
+// its owner. Ruby keeps a slice's root buffer alive and validates it on use.
+static ID buffer_owner_id() {
+  static const ID id = rb_intern("__mlx_buffer_owner__");
+  return id;
+}
+
+static VALUE array_buffer(VALUE self, VALUE writable) {
+  if (RTEST(writable))
+    rb_check_frozen(self);
+  return with_mlx_errors([&]() -> VALUE {
+    auto data = array_unwrap(self);
+    if (RTEST(writable)) {
+      // Existing lazy operations may already reference the old storage.
+      // Use copy-on-write, just as []= replaces an array descriptor.
+      data = mx::astype(data, data.dtype(), true, mx::Device::cpu);
+    }
+    data = mx::contiguous(data, false, mx::Device::cpu);
+    data.eval();
+    const int flags = RB_IO_BUFFER_EXTERNAL | RB_IO_BUFFER_LOCKED |
+        (RTEST(writable) ? 0 : RB_IO_BUFFER_READONLY);
+    static char empty;
+    VALUE buffer = rb_io_buffer_new(
+        data.nbytes() ? data.data<char>() : &empty,
+        data.nbytes(),
+        static_cast<rb_io_buffer_flags>(flags));
+    VALUE owner = rb_ary_new_from_args(2, self, array_wrap(data));
+    rb_ivar_set(buffer, buffer_owner_id(), owner);
+    if (RTEST(writable)) {
+      ArrayWrapper* wrapper = nullptr;
+      TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
+      wrapper->array = std::move(data);
+    }
+    return buffer;
+  });
+}
+
+static VALUE array_release_buffer(VALUE self, VALUE buffer) {
+  VALUE owner = rb_ivar_get(buffer, buffer_owner_id());
+  if (NIL_P(owner) || rb_ary_entry(owner, 0) != self)
+    rb_raise(rb_eArgError, "Expected a buffer exported from this array");
+  rb_io_buffer_free_locked(buffer);
+  if (!RB_OBJ_FROZEN(buffer))
+    rb_ivar_set(buffer, buffer_owner_id(), Qnil);
+  return Qnil;
+}
+
 static VALUE array_marshal_load(VALUE self, VALUE state) {
   rb_check_frozen(self);
   Check_Type(state, T_ARRAY);
@@ -9185,6 +9235,10 @@ extern "C" void Init_native(void) {
   rb_define_method(cArray, "shape", RUBY_METHOD_FUNC(array_shape), 0);
   rb_define_method(cArray, "dtype", RUBY_METHOD_FUNC(array_dtype), 0);
   rb_define_method(cArray, "__bytes__", RUBY_METHOD_FUNC(array_bytes), 0);
+  rb_define_private_method(
+      cArray, "native_buffer", RUBY_METHOD_FUNC(array_buffer), 1);
+  rb_define_method(
+      cArray, "__release_buffer__", RUBY_METHOD_FUNC(array_release_buffer), 1);
   rb_define_method(
       cArray, "marshal_load", RUBY_METHOD_FUNC(array_marshal_load), 1);
   rb_define_method(cArray, "to_s", RUBY_METHOD_FUNC(array_format), 0);
