@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require_relative "arguments"
+
 module MLX
   module Utils
     module_function
@@ -9,6 +11,12 @@ module MLX
     end
     private_class_method :tree_container
 
+    def tree_child(tree, key)
+      tree = tree_container(tree)
+      tree.is_a?(Hash) || tree.is_a?(Array) ? tree.fetch(key) : tree[key]
+    end
+    private_class_method :tree_child
+
     def tree_map(fn, tree, *rest, is_leaf: nil)
       if !is_leaf.nil? && is_leaf.call(tree)
         return fn.call(tree, *rest)
@@ -17,13 +25,13 @@ module MLX
       tree = tree_container(tree)
       if tree.is_a?(Array)
         return tree.each_with_index.map do |child, i|
-          tree_map(fn, child, *(rest.map { |r| r[i] }), is_leaf: is_leaf)
+          tree_map(fn, child, *(rest.map { |r| tree_child(r, i) }), is_leaf: is_leaf)
         end
       end
 
       if tree.is_a?(Hash)
         return tree.each_with_object({}) do |(k, child), out|
-          out[k] = tree_map(fn, child, *(rest.map { |r| r[k] }), is_leaf: is_leaf)
+          out[k] = tree_map(fn, child, *(rest.map { |r| tree_child(r, k) }), is_leaf: is_leaf)
         end
       end
 
@@ -39,7 +47,7 @@ module MLX
       if tree.is_a?(Array)
         return tree.each_with_index.map do |child, i|
           next_path = path.nil? || path.empty? ? i.to_s : "#{path}.#{i}"
-          tree_map_with_path(fn, child, *(rest.map { |r| r[i] }), is_leaf: is_leaf, path: next_path)
+          tree_map_with_path(fn, child, *(rest.map { |r| tree_child(r, i) }), is_leaf: is_leaf, path: next_path)
         end
       end
 
@@ -49,7 +57,7 @@ module MLX
           out[k] = tree_map_with_path(
             fn,
             child,
-            *(rest.map { |r| r[k] }),
+            *(rest.map { |r| tree_child(r, k) }),
             is_leaf: is_leaf,
             path: next_path
           )
@@ -60,7 +68,7 @@ module MLX
     end
 
     def tree_flatten(tree, prefix: "", is_leaf: nil, destination: nil)
-      destination ||= []
+      destination = [] if destination.nil?
       unless destination.is_a?(Array) || destination.is_a?(Hash)
         raise ArgumentError, "destination must be an Array, Hash, or nil"
       end
@@ -73,27 +81,27 @@ module MLX
 
       recurse = lambda do |node, current|
         if !is_leaf.nil? && is_leaf.call(node)
-          add.call(current, node)
+          add.call(current[1..].to_s, node)
           next
         end
 
         node = tree_container(node)
         if node.is_a?(Array)
           node.each_with_index do |child, i|
-            key = current.empty? ? i.to_s : "#{current}.#{i}"
+            key = "#{current}.#{i}"
             recurse.call(child, key)
           end
         elsif node.is_a?(Hash)
           node.each do |k, child|
-            key = current.empty? ? k.to_s : "#{current}.#{k}"
+            key = "#{current}.#{k}"
             recurse.call(child, key)
           end
         else
-          add.call(current, node)
+          add.call(current[1..].to_s, node)
         end
       end
 
-      recurse.call(tree, prefix.to_s.sub(/\A\./, ""))
+      recurse.call(tree, prefix.to_s)
       destination
     end
 
@@ -113,18 +121,18 @@ module MLX
 
       children = Hash.new { |h, k| h[k] = [] }
       items.each do |key, value|
-        parts = key.to_s.split(".", 2)
-        current = parts[0]
-        rest = parts.length == 2 ? parts[1] : ""
+        current, _, rest = key.to_s.partition(".")
         children[current] << [rest, value]
       end
 
-      numeric = children.keys.all? { |k| /\A\d+\z/.match?(k) }
-      if numeric
+      # Preserve the original spelling of numeric keys. If two spellings
+      # address the same slot (e.g. "1" and "01"), this must remain a Hash.
+      indices = children.keys.to_h { |key| [Integer(key, 10, exception: false), key] }
+      if !indices.key?(nil) && indices.length == children.length
         out = []
-        children.keys.map(&:to_i).sort.each do |idx|
-          key = idx.to_s
-          out[idx] = tree_unflatten(children[key])
+        indices.sort.each do |idx, key|
+          out << {} while out.size < idx
+          out << tree_unflatten(children.fetch(key))
         end
         return out
       end
@@ -154,8 +162,16 @@ module MLX
     def tree_merge(tree_a, tree_b, merge_fn: nil)
       tree_a = tree_container(tree_a)
       tree_b = tree_container(tree_b)
-      tree_a = nil if (tree_a.is_a?(Array) || tree_a.is_a?(Hash)) && tree_a.empty?
-      tree_b = nil if (tree_b.is_a?(Array) || tree_b.is_a?(Hash)) && tree_b.empty?
+      empty_a = (tree_a.is_a?(Array) || tree_a.is_a?(Hash)) && tree_a.empty?
+      empty_b = (tree_b.is_a?(Array) || tree_b.is_a?(Hash)) && tree_b.empty?
+      if empty_a && empty_b
+        raise ArgumentError, "Cannot merge #{tree_a.class} with #{tree_b.class}" unless tree_a.class == tree_b.class
+
+        return tree_a.class.new
+      end
+
+      tree_a = nil if empty_a
+      tree_b = nil if empty_b
 
       return tree_b if tree_a.nil? && !tree_b.nil?
       return tree_a if !tree_a.nil? && tree_b.nil?
@@ -179,5 +195,8 @@ module MLX
       end
       merge_fn.call(tree_a, tree_b)
     end
+
+    Arguments.functions(self, :tree_map, :tree_map_with_path, inputs: %i[fn tree])
+    Arguments.functions(self, :tree_merge, :tree_flatten, :tree_unflatten, :tree_reduce)
   end
 end
