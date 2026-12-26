@@ -8,7 +8,7 @@ require_relative "nn/layers"
 
 module MLX
   module NN
-    Arguments.constructors(self, Module)
+    Arguments.constructors(self, Module, methods: %i[call as_linear to_quantized])
     Arguments.functions(self)
     Arguments.functions(Init)
     Arguments.functions(Losses)
@@ -16,5 +16,11 @@ module MLX
     Arguments.functions(QuantizedEmbedding, :from_embedding)
     Arguments.functions(QuantizedLinear, :from_linear)
     Arguments.functions(QQLinear, :from_linear)
+    Arguments.functions(AllToShardedLinear, :from_linear)
+    Arguments.functions(ShardedToAllLinear, :from_linear)
+    Arguments.functions(QuantizedAllToShardedLinear, :from_quantized_linear)
+    Arguments.functions(QuantizedShardedToAllLinear, :from_quantized_linear)
+    Arguments.functions(ALiBi, :create_alibi_matrix, :create_alibi_slope)
+    Arguments.functions(MultiHeadAttention, :create_additive_causal_mask)
   end
 end

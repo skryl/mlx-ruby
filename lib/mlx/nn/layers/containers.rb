@@ -9,6 +9,11 @@ module MLX
       end
 
       def call(*args, **kwargs)
+        if layers.empty?
+          return args.first if args.length == 1 && kwargs.empty?
+          return kwargs[:x] if args.empty? && kwargs.keys == [:x]
+        end
+
         out = nil
         layers.each_with_index do |layer, index|
           out = if index.zero?

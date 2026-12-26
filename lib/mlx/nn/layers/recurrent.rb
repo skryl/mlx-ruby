@@ -99,7 +99,7 @@ module MLX
         self.bias = bias ? MLX::Core.uniform([4 * hidden_size], -scale, scale) : nil
       end
 
-      def call(x, hidden = nil, cell = nil)
+      def call(x, hidden: nil, cell: nil)
         x = MLX::Core.matmul(x, self.Wx.T)
         x = MLX::Core.add(x, self.bias) unless self.bias.nil?
 

@@ -87,7 +87,7 @@ module MLX
           q_sequence_length:,
           k_sequence_length:,
           num_heads:,
-          offset:,
+          offset: 0,
           dtype: MLX::Core.float32
         )
           x1 = MLX::Core.arange(offset, q_sequence_length, 1)

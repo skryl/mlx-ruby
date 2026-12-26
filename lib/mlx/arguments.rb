@@ -12,6 +12,7 @@ module MLX
       (positional + keywords).each do |key|
         @aliases[:module] = key if %i[layer module_obj].include?(key)
         @aliases[:end] = key if key == :end_value
+        @aliases[:N] = key if key == :n
       end
     end
 
@@ -53,7 +54,7 @@ module MLX
       new(positions, keywords) unless positions.empty? && keywords.empty?
     end
 
-    def self.constructors(namespace, base)
+    def self.constructors(namespace, base, methods: [])
       # Restrict adaptation to the built-in layers and optimizers. A user's
       # own Module subclass can have an unrelated Ruby calling convention.
       bindings = {}
@@ -61,11 +62,28 @@ module MLX
         klass = namespace.const_get(key)
         next unless klass.is_a?(Class) && klass < base
 
+        next if bindings.key?(klass)
+
         bindings[klass] = signature(klass.instance_method(:initialize))
+        (methods & klass.public_instance_methods(false)).each do |name|
+          adapt_instance_method(klass, name)
+        end
       end
       base.define_singleton_method(:new) do |*args, **options, &block|
         bindings[self]&.bind(args, options)
         super(*args, **options, &block)
+      end
+    end
+
+    def self.adapt_instance_method(klass, name)
+      original = klass.instance_method(name)
+      binding = signature(original)
+      return unless binding
+
+      klass.remove_method(name)
+      klass.define_method(name) do |*args, **options, &block|
+        binding.bind(args, options)
+        original.bind_call(self, *args, **options, &block)
       end
     end
 

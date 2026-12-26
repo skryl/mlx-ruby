@@ -22,6 +22,27 @@ class NNArgumentsTest < Minitest::Test
     assert_raises(ArgumentError) { N::Linear.new(2, 4, false, bias: true) }
   end
 
+  def test_layer_calls_and_attention_helpers
+    x = M.arange(8, dtype: M.float32).reshape(1, 2, 4)
+    assert_same x, N::Sequential.new.call(x)
+    assert_same x, N::Identity.new.call(x: x)
+    projection = N::Linear.new(4, 3)
+    assert_equal projection.call(x).to_a, N::Sequential.new(projection).call(x: x).to_a
+    projection = N::ShardedToAllLinear.from_linear(linear_layer: projection)
+    assert_equal [1, 2, 3], projection.call(x: x).shape
+    attention = N::MultiHeadAttention.new(4, 2)
+    mask = N::MultiHeadAttention.create_additive_causal_mask(N: 2, dtype: M.float32)
+    assert_equal attention.call(x, x, x, mask).to_a, attention.call(x, values: x, keys: x, mask: mask).to_a
+    assert_raises(ArgumentError) { attention.call(x, x, queries: x, values: x) }
+    assert_equal [1, 3, 2, 2], N::ALiBi.create_alibi_matrix(2, 2, 3).shape
+    assert_equal [3, 1, 1], N::ALiBi.create_alibi_slope(3).shape
+    lstm = N::LSTM.new(4, 2)
+    state = M.ones([1, 2])
+    assert_equal lstm.call(x, nil, state).first.to_a, lstm.call(x: x, cell: state).first.to_a
+    rope = N::RoPE.new(4)
+    assert_equal rope.call(x, 2).to_a, rope.call(x: x, offset: 2).to_a
+  end
+
   def test_quantized_options_can_skip_defaults
     layer = N::QuantizedLinear.new(64, 2, bits: 8)
     assert_equal [2, 16], layer.weight.shape
