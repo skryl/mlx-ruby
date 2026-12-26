@@ -265,10 +265,23 @@ static OrderedJson capture_json_scalar_from_array(const mx::array& array) {
   }
 }
 
-static OrderedJson capture_json_values_from_array(const mx::array& source) {
-  // Constants are eagerly materialized so later lowering/encoding has a single
-  // JSON representation independent of backend/device buffers.
+static OrderedJson capture_constant_values(
+    const mx::array& source,
+    bool binary_weights) {
   mx::array array = mx::contiguous(source, false, mx::Device::cpu);
+  // A dense weight matrix can have hundreds of millions of elements.
+  // For binary output, preserve the bytes (and any NaNs) without creating
+  // a JSON object for every scalar. JSON exports keep the nested values.
+  if (binary_weights && std::endian::native == std::endian::little &&
+      array.size() > 0 && mx::issubdtype(array.dtype(), mx::floating)) {
+    // The adapter normalizes bfloat16 initializers to float32.
+    if (array.dtype() == mx::bfloat16)
+      array = mx::astype(array, mx::float32, mx::Device::cpu);
+    array.eval();
+    const auto* start = array.data<uint8_t>();
+    return OrderedJson::binary(
+        std::vector<uint8_t>(start, start + array.nbytes()));
+  }
   if (array.ndim() == 0) {
     array.eval();
     return capture_json_scalar_from_array(array);
@@ -540,7 +553,8 @@ static const T* export_callback_field(
 
 static OrderedJson export_ir_payload(
     const GraphIrExportInvocation& invocation,
-    GraphIrExportTimingStats* timing_stats = nullptr) {
+    GraphIrExportTimingStats* timing_stats = nullptr,
+    bool binary_weights = false) {
   // Single capture pass: collect graph metadata and primitive nodes from
   // export_function callback records and normalize them into IR JSON.
   OrderedJson graph_inputs = OrderedJson::array();
@@ -551,8 +565,13 @@ static OrderedJson export_ir_payload(
 
   const auto trace_started_at = std::chrono::steady_clock::now();
   mx::export_function(
-      [&graph_inputs, &keyword_inputs, &graph_outputs, &graph_constants, &graph_nodes, timing_stats](
-          const mx::ExportCallbackInput& data) {
+      [&graph_inputs,
+       &keyword_inputs,
+       &graph_outputs,
+       &graph_constants,
+       &graph_nodes,
+       timing_stats,
+       binary_weights](const mx::ExportCallbackInput& data) {
         // Record schema comes from mlx::export_function "type" discriminator.
         const auto* record_type = export_callback_field<std::string>(data, "type");
         if (record_type == nullptr) {
@@ -612,10 +631,10 @@ static OrderedJson export_ir_payload(
               if (timing_stats != nullptr) {
                 timing_stats->constant_elements += static_cast<size_t>(arr.size());
                 const auto capture_started_at = std::chrono::steady_clock::now();
-                entry["values"] = capture_json_values_from_array(arr);
+                entry["values"] = capture_constant_values(arr, binary_weights);
                 timing_stats->constants_capture_ms += elapsed_millis(capture_started_at);
               } else {
-                entry["values"] = capture_json_values_from_array(arr);
+                entry["values"] = capture_constant_values(arr, binary_weights);
               }
               graph_constants.push_back(std::move(entry));
             }
@@ -1116,7 +1135,8 @@ static ParsedExportPayload parse_and_export_payload_from_structured_args(
     VALUE kwargs_hash,
     VALUE shapeless,
     const char* method_name,
-    GraphIrExportTimingStats* timing_stats = nullptr) {
+    GraphIrExportTimingStats* timing_stats = nullptr,
+    bool binary_weights = false) {
   ParsedExportPayload out;
   out.invocation = parse_ir_export_invocation_from_structured_args(
       fun,
@@ -1124,7 +1144,7 @@ static ParsedExportPayload parse_and_export_payload_from_structured_args(
       kwargs_hash,
       shapeless,
       method_name);
-  out.payload = export_ir_payload(out.invocation, timing_stats);
+  out.payload = export_ir_payload(out.invocation, timing_stats, binary_weights);
   return out;
 }
 
@@ -1307,7 +1327,9 @@ static VALUE onnx_native_export_onnx(
         args_array,
         kwargs_hash,
         shapeless,
-        "native_export_onnx");
+        "native_export_onnx",
+        nullptr,
+        /* binary_weights= */ true);
     const auto opset_int = normalize_positive_integer(opset, "opset");
     const auto model_name_str = non_empty_model_name(model_name);
 

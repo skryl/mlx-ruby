@@ -119,3 +119,22 @@
    if (!json_is_numeric(value)) {
      throw std::invalid_argument(numeric_error_message);
    }
+@@ -632,6 +641,18 @@
+ std::string tensor_raw_bytes_from_initializer(
+     const OnnxInitializerModel& tensor) {
+   const size_t expected = expected_initializer_value_count(tensor.shape);
++  // Direct binary exports carry little-endian float weights as bytes.
++  // Graph IR and ONNX JSON clients continue to supply numeric leaves.
++  if (tensor.values.is_binary()) {
++    const auto& data = tensor.values.get_binary();
++    const auto& dtype = tensor.dtype;
++    const size_t width = dtype == "float32" ? 4 : dtype == "float64" ? 8 :
++        (dtype == "float16" || dtype == "bfloat16") ? 2 : 0;
++    if (!width || data.size() % width || data.size() / width != expected) {
++      throw std::invalid_argument("invalid byte length for " + tensor.name);
++    }
++    return std::string(data.begin(), data.end());
++  }
+
+   std::vector<const OrderedJson*> leaves;
+   collect_initializer_leaves(tensor.values, leaves);

@@ -103,6 +103,29 @@ class Phase287ExportOnnxRuntimeParityTest < Minitest::Test
     assert_nested_close [-128, 33, 128], run_exported_onnx(payload, { input => x.to_a }).first
   end
 
+  def test_direct_binary_weights_match_graph_ir_for_each_float_dtype
+    mx = MLX::Core
+    x = mx.array([[1.0, 2.0, 3.0]])
+    Dir.mktmpdir do |dir|
+      path = File.join(dir, "model.onnx")
+      [mx.float16, mx.bfloat16, mx.float32, mx.float64].each do |dtype|
+        w = mx.array([[0.25, 1.0, 3.0], [-1.5, -2.0, 2.25]], dtype)
+        fn = ->(a) { mx.matmul(a, w.T.astype(mx.float32)) }
+        graph = MLX::ONNX.export_graph_ir_json(fn, x)
+        MLX::ONNX.graph_ir_to_onnx(path, graph)
+        expected = File.binread(path)
+
+        MLX::ONNX.export_onnx(path, fn, x)
+        assert_equal expected, File.binread(path), "mismatched #{dtype.name} initializer"
+
+        MLX::ONNX.export_onnx(path, fn, x, external_data: true, external_data_size_threshold: 0)
+        input = JSON.parse(graph).fetch("inputs").first.fetch("name")
+        result = run_model(path, { input => x.to_a })
+        assert_nested_close [[11.25, 1.25]], result.first
+      end
+    end
+  end
+
   private
 
   def python_module_available?(name)
@@ -118,11 +141,15 @@ class Phase287ExportOnnxRuntimeParityTest < Minitest::Test
     Dir.mktmpdir do |dir|
       onnx_path = File.join(dir, "graph.onnx")
       TestSupport.export_onnx_from_graph_ir_source(onnx_path, payload, model_name: "runtime_case")
-      out, err, status = Open3.capture3("python3", "-c", PY_RUN_ONNX, onnx_path, JSON.generate(feeds))
-      raise "onnxruntime execution failed:\n#{err}" unless status.success?
-
-      return JSON.parse(out)
+      run_model(onnx_path, feeds)
     end
+  end
+
+  def run_model(onnx_path, feeds)
+    out, err, status = Open3.capture3("python3", "-c", PY_RUN_ONNX, onnx_path, JSON.generate(feeds))
+    raise "onnxruntime execution failed:\n#{err}" unless status.success?
+
+    JSON.parse(out)
   end
 
   def assert_nested_close(expected, actual, atol: 1e-5)
