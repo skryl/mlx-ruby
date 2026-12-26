@@ -43,6 +43,13 @@ function parseArgs(argv) {
   if (!options.demo || !Object.prototype.hasOwnProperty.call(DEMO_PATHS, options.demo)) {
     throw new Error(`missing or unsupported --demo (expected one of: ${Object.keys(DEMO_PATHS).join(", ")})`);
   }
+  // Software WebGPU adapters can take several minutes to run a single step.
+  const defaultSeconds = options.demo === "stable_diffusion" ? 240 : 180;
+  const seconds = Number(process.env.MLX_TEST_DEMO_TIMEOUT ?? defaultSeconds);
+  if (!Number.isInteger(seconds) || seconds <= 0 || seconds * 1000 > 2147483647) {
+    throw new Error("MLX_TEST_DEMO_TIMEOUT must be a positive whole number of seconds within the Node timer range");
+  }
+  options.generationTimeout = seconds * 1000;
   return options;
 }
 
@@ -138,7 +145,7 @@ async function collectStatus(page, demo) {
   }, { id: buttonId, mode: demo });
 }
 
-async function runGeneration(page, demo) {
+async function runGeneration(page, demo, timeout) {
   if (demo === "stable_diffusion") {
     await page.fill("#steps", "1");
     await page.evaluate(() => {
@@ -169,7 +176,7 @@ async function runGeneration(page, demo) {
         );
       },
       null,
-      { timeout: 240000 }
+      { timeout }
     );
     return;
   }
@@ -200,7 +207,7 @@ async function runGeneration(page, demo) {
       );
     },
     null,
-    { timeout: 180000 }
+    { timeout }
   );
 }
 
@@ -270,7 +277,7 @@ async function main() {
     await page.goto(demoUrl, { waitUntil: "domcontentloaded", timeout: 120000 });
     await waitForReadyState(page, options.demo);
     const pre = await collectStatus(page, options.demo);
-    await runGeneration(page, options.demo);
+    await runGeneration(page, options.demo, options.generationTimeout);
     const post = await collectStatus(page, options.demo);
 
     const result = {
