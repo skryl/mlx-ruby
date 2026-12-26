@@ -13,7 +13,7 @@ OUT_FILE = ParityReportPaths.generated_root.join("build_stability.json").freeze
 source = File.read(EXTCONF)
 
 checks = {
-  "gguf_disabled" => source.include?("-DMLX_BUILD_GGUF=OFF"),
+  "gguf_enabled_by_default" => source.include?("ENV.fetch('MLX_BUILD_GGUF', 'ON')"),
   "safetensors_enabled" => source.include?("-DMLX_BUILD_SAFETENSORS=ON"),
   "configure_retry_present" => source.include?("initial CMake configure failed"),
   "retry_cleans_build_root" => source.include?("FileUtils.rm_rf(build_root)")

@@ -1,5 +1,6 @@
 # Python dependencies used by `rake benchmark:deps` / benchmark comparisons.
-mlx
+mlx==0.33.0; sys_platform != "linux"
+mlx[cpu]==0.33.0; sys_platform == "linux"
 # Graph IR -> ONNX conversion support.
 onnx
 # Optional local runtime validation.

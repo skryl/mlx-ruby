@@ -38,16 +38,35 @@ This repository packages:
 - Extensive parity testing (op-level, model fixture, browser harness, and
   examples-submodule coverage).
 
+## MLX 0.33.0 compatibility
+
+The gem builds against [MLX v0.33.0](https://github.com/ml-explore/mlx/tree/v0.33.0).
+The Python reference package in `requirements.txt` uses the same version.
+Python is optional for core array and NN operations.
+
+- Array operations accept Ruby keywords such as `axis:`, `keepdims:`, `dtype:`
+  and `stream:`. The existing positional forms remain available.
+- `sort` and `argsort` now sort along the last axis by default. Use
+  `axis: nil` to flatten across all dimensions first.
+- `arange` with integer arguments defaults to `int32`. Supply a floating
+  argument or set `dtype:` explicitly for floating point output.
+- GGUF and safetensors support are built by default. Set `MLX_BUILD_GGUF=OFF`
+  during installation to omit GGUF. The build applies a compatibility patch
+  to a private copy of the pinned ONNX adapter.
+- On supported Linux hosts, pass `MLX_BUILD_CUDA=ON` when building with the
+  CUDA toolkit. Use `MLX_DEFAULT_DEVICE=gpu` to select an available GPU.
+  The Ruby default is CPU. Availability depends on the MLX backend and host.
+
 ## Requirements
 
 - Core build/runtime:
   - Ruby `>= 3.3` (from `mlx.gemspec`)
-  - Git (with submodule support)
+  - Git (with submodule support) and `patch`
   - CMake `>= 3.25`
   - C++20-capable toolchain
   - macOS: Xcode command-line tools + Metal toolchain
   - Linux: standard build tools + BLAS/LAPACK headers (`build-essential cmake
-    libopenblas-dev liblapacke-dev`)
+    patch libopenblas-dev liblapacke-dev`)
 - ONNX export / benchmark helpers:
   - Python 3 with packages from `requirements.txt`
   - `onnx` package available for parity/check utilities in tests and tooling

@@ -55,7 +55,8 @@ module TestSupport
         RbConfig::CONFIG.fetch("arch", ""),
         newest_native_input_mtime.to_i,
         git_head_revision(RUBY_ROOT),
-        git_head_revision(REPO_ROOT)
+        git_head_revision(File.join(REPO_ROOT, "submodules", "mlx")),
+        git_head_revision(File.join(REPO_ROOT, "submodules", "mlx-onnx"))
       ].join("|")
     end
 
@@ -119,6 +120,8 @@ module TestSupport
         File.join(RUBY_ROOT, "ext", "mlx-onnx"),
         File.join(RUBY_ROOT, "lib", "mlx", "version.rb"),
         File.join(REPO_ROOT, "submodules", "mlx"),
+        File.join(REPO_ROOT, "submodules", "mlx-onnx", "src"),
+        File.join(REPO_ROOT, "submodules", "mlx-onnx", "include"),
         File.join(REPO_ROOT, "cmake"),
         File.join(REPO_ROOT, "CMakeLists.txt")
       ]
@@ -136,6 +139,8 @@ module TestSupport
           next unless File.file?(path)
           next if path.include?("/build/")
           next if path.include?("/.git/")
+          next if path.end_with?(".o", ".so", ".bundle", ".native_build_signature", "/Makefile", "mkmf.log")
+          next if path.include?("/__pycache__/")
 
           mtime = File.mtime(path)
           newest = mtime if mtime > newest

@@ -1,0 +1,114 @@
+# frozen_string_literal: true
+
+require_relative "../support/test_helper"
+require_relative "../../lib/mlx"
+
+class Mlx033NNTest < Minitest::Test
+  M = MLX::Core
+  N = MLX::NN
+  O = MLX::Optimizers
+
+  def assert_values(expected, actual, delta = 1e-5)
+    values = actual.to_a.flatten
+    assert_equal expected.length, values.length
+    expected.zip(values) { |a, b| assert_in_delta a, b, delta }
+  end
+
+  def test_interpolation_modes_and_antialias
+    x = M.arange(1, 5, M.float32).reshape(1, 4, 1)
+    [
+      ["linear", false, [1.5, 3.5]],
+      ["linear", true, [1.7142857, 3.2857141]],
+      ["cubic", false, [1.40625, 3.59375]],
+      ["cubic", true, [1.5867769, 3.4132233]]
+    ].each do |mode, antialias, expected|
+      layer = N::Upsample.new(scale_factor: 0.5, mode: mode, antialias: antialias)
+      assert_values expected, layer.call(x)
+      gradient = M.grad(->(input) { layer.call(input).sum }).call(x)
+      assert_in_delta 2.0, gradient.sum.item, 1e-5
+    end
+    aligned = N::Upsample.new(scale_factor: 0.5, mode: "linear", align_corners: true)
+    assert_values [1, 4], aligned.call(x)
+    assert_raises(ArgumentError) { N::Upsample.new(scale_factor: 2, antialias: true) }
+  end
+
+  def test_batch_norm_tracks_unbiased_variance
+    bn = N::BatchNorm.new(2, momentum: 1.0)
+    x = M.array([[1.0, 2], [3, 6]])
+    assert_values [-1, -1, 1, 1], bn.call(x)
+    assert_values [2, 4], bn.running_mean
+    assert_values [2, 8], bn.running_var
+    assert_raises(ArgumentError) { bn.call(M.ones([1, 2])) }
+    bn.eval
+    assert_values [0, 0], bn.call(M.array([[2.0, 4]]))
+    assert_values [2, 8], bn.running_var
+  end
+
+  def test_recursive_dtype_and_training_state
+    model = N::Sequential.new(N::Linear.new(2, 4), N::ReLU.new, N::Linear.new(4, 2))
+    model.indices = M.arange(2)
+    model.set_dtype(M.float16)
+    assert_equal :float16, model.layers.first.weight.dtype.name
+    assert_equal :int32, model.indices.dtype.name
+    model.eval
+    assert model.modules.none?(&:training)
+    model.train
+    assert model.modules.all?(&:training)
+    assert_raises(KeyError) { model.freeze(keys: ["missing"], strict: true) }
+    model.freeze(keys: ["weight"], strict: true)
+    assert_empty model.layers.first.trainable_parameters.keys & ["weight"]
+    model.unfreeze
+    assert_includes model.layers.first.trainable_parameters.keys, "weight"
+  end
+
+  def test_rotary_frequency_selection_and_hard_shrink
+    x = M.arange(1, 5, M.float32).reshape(1, 1, 4)
+    rope = N::RoPE.new(4, partial_rotary_factor: 0.5)
+    assert_values [-1.9841106, 2, 2.4623778, 4], rope.call(x, offset: 1)
+    custom = N::RoPE.new(4, freqs: M.array([1.0, Float::INFINITY]))
+    assert_values [-1.9841106, 2, 2.4623778, 4], custom.call(x, offset: 1)
+    assert_values [-1, 0, 0, 1], N::HardShrink.new(lambd: 0.3).call(M.array([-1.0, -0.2, 0.3, 1.0]))
+  end
+
+  def test_sparse_and_rectangular_orthogonal_initialization
+    sparse = N::Init.sparse(sparsity: 0.4).call(M.zeros([4, 5]))
+    assert_equal [2] * 4, M.count_nonzero(M.equal(sparse, 0), axis: 1).to_a
+    weights = N::Init.orthogonal.call(M.zeros([2, 4]))
+    assert_values [1, 0, 0, 1], M.matmul(weights, weights.T)
+  end
+
+  def test_stable_cross_entropy_and_gradients
+    logits = M.array([[20.0, 0], [0, 20]])
+    targets = M.array([0, 1])
+    losses = N::Losses.cross_entropy(logits, targets)
+    assert_values [Math.exp(-20), Math.exp(-20)], losses, 1e-12
+    assert_values [Math.exp(-20), Math.exp(-20)], N::Losses.cross_entropy(logits, M.eye(2)), 1e-12
+    assert_values [1, 1], N::Losses.cross_entropy(logits, targets, label_smoothing: 0.1)
+    grad = M.grad(->(x) { N::Losses.cross_entropy(x, targets, reduction: "sum") }).call(M.zeros([2, 2]))
+    assert_values [-0.5, 0.5, 0.5, -0.5], grad
+    assert_values [1.3132617, 0.3132615], M::Fast.cross_entropy(M.array([[1.0, 2], [3, 4]]), targets)
+  end
+
+  def test_sharded_helpers_on_one_rank
+    layer = N::Linear.new(2, 4)
+    assert_same layer, N.fully_shard(layer)
+    gradients = { "w" => M.array([3.0, 4.0], M.float16) }
+    clipped, norm = N.clip_grad_norm_sharded(gradients, 2.5)
+    assert_in_delta 5.0, norm.item, 1e-6
+    assert_equal :float16, clipped["w"].dtype.name
+    assert_values [1.5, 2], clipped["w"]
+    assert_same gradients, N.average_gradients(gradients)
+  end
+
+  def test_schedulers_accept_scalar_and_device_steps
+    steps = M.arange(5)
+    assert_values [1, 1, 0.5, 0.5, 0.25], O.step_decay(1.0, 0.5, step_size: 2).call(steps)
+    linear = O.linear_schedule(0.0, 1.0, steps: 2)
+    decay = O.cosine_decay(1.0, decay_steps: 2)
+    combined = O.join_schedules([linear, decay], [2])
+    assert_values [0, 0.5, 1, 0.5, 0], combined.call(steps)
+    assert_in_delta 0.5, combined.call(3), 1e-6
+    assert_raises(ArgumentError) { O.cosine_decay(1, 0) }
+    assert_raises(ArgumentError) { O.step_decay(1, 0.9, 0) }
+  end
+end

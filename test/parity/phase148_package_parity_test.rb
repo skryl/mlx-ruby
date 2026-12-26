@@ -23,7 +23,13 @@ end
     assert status.success?, "package report failed\nstdout:\n#{stdout}\nstderr:\n#{stderr}"
     payload = JSON.parse(File.read(out_file))
     summary = payload.fetch("summary")
-    %w[files_missing_in_ruby files_extra_in_ruby nn_missing_in_ruby nn_extra_in_ruby optimizers_missing_in_ruby optimizers_extra_in_ruby extension_missing_in_ruby extension_extra_in_ruby distributed_utils_missing_in_ruby distributed_utils_extra_in_ruby].each { |k| assert_equal 0, summary.fetch(k) }
+    %w[files_missing_in_ruby nn_missing_in_ruby nn_extra_in_ruby optimizers_missing_in_ruby optimizers_extra_in_ruby extension_missing_in_ruby extension_extra_in_ruby distributed_utils_missing_in_ruby].each { |k| assert_equal 0, summary.fetch(k) }
+    # These Ruby implementation files and command result type have no Python counterpart.
+    inventory = JSON.parse(File.read(TestSupport.parity_generated_report_path("package_inventory.json")))
+    diff = inventory.fetch("diff")
+    assert_equal %w[core/indexing.rb core/namespaces.rb core/operations.rb nn/layers/fully_sharded.rb onnx.rb],
+                 diff.fetch("files_extra_in_ruby")
+    assert_equal ["CommandResult"], diff.fetch("distributed_utils_extra_in_ruby")
     assert_equal true, payload.fetch("checks").fetch("overall_package_parity")
   end
 end

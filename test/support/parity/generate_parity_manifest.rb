@@ -9,6 +9,8 @@ require "time"
 class ManifestGenerator
   def initialize(repo_root)
     @repo_root = File.expand_path(repo_root)
+    bundled = File.join(@repo_root, "submodules", "mlx")
+    @mlx_root = File.directory?(File.join(bundled, "python")) ? bundled : @repo_root
   end
 
   def generate
@@ -27,7 +29,7 @@ class ManifestGenerator
   private
 
   def python_binding
-    src_files = Dir.glob(File.join(@repo_root, "python", "src", "*.cpp")).sort
+    src_files = Dir.glob(File.join(@mlx_root, "python", "src", "*.cpp")).sort
 
     def_count_by_file = {}
     m_def_count_by_file = {}
@@ -70,11 +72,11 @@ class ManifestGenerator
   end
 
   def python_package
-    nn_files = Dir.glob(File.join(@repo_root, "python", "mlx", "nn", "**", "*.py")).sort
-    optimizer_files = Dir.glob(File.join(@repo_root, "python", "mlx", "optimizers", "*.py")).sort
+    nn_files = Dir.glob(File.join(@mlx_root, "python", "mlx", "nn", "**", "*.py")).sort
+    optimizer_files = Dir.glob(File.join(@mlx_root, "python", "mlx", "optimizers", "*.py")).sort
     utils_files = [
-      File.join(@repo_root, "python", "mlx", "utils.py"),
-      File.join(@repo_root, "python", "mlx", "nn", "utils.py")
+      File.join(@mlx_root, "python", "mlx", "utils.py"),
+      File.join(@mlx_root, "python", "mlx", "nn", "utils.py")
     ]
 
     {
@@ -85,7 +87,7 @@ class ManifestGenerator
   end
 
   def python_tests
-    test_files = Dir.glob(File.join(@repo_root, "python", "tests", "test_*.py")).sort
+    test_files = Dir.glob(File.join(@mlx_root, "python", "tests", "test_*.py")).sort
     by_file = {}
 
     test_files.each do |path|

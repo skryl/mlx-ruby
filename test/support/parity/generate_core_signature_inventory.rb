@@ -5,6 +5,7 @@ require "json"
 require "pathname"
 require "time"
 require_relative "report_paths"
+require_relative "core_bindings"
 
 REPO_ROOT = ParityReportPaths.repo_root.freeze
 PARITY_REPORTS_ROOT = ParityReportPaths.generated_root.freeze
@@ -26,12 +27,18 @@ ruby_source.scan(
   }
 end
 
+CoreBindings.methods_for(PYTHON_SRC_ROOT).each do |name, method|
+  ruby_methods[name] ||= {
+    "c_func" => nil, "arity" => method.arity, "variadic" => method.arity.negative?
+  }
+end
+
 python_methods = {}
 if PYTHON_SRC_ROOT&.directory?
   Dir.glob(PYTHON_SRC_ROOT.join("*.cpp")).sort.each do |path|
     source = File.read(path)
 
-    source.scan(/m\.def\(\s*(?:\n\s*)*"([^"]+)"/m).flatten.each do |name|
+    CoreBindings.names(source).each do |name|
       python_methods[name] ||= {
         "sources" => [],
         "signatures" => []

@@ -6,6 +6,7 @@ require "mkmf"
 require "open3"
 require "pathname"
 require "rbconfig"
+require "tmpdir"
 
 def run_or_abort(*cmd, chdir:)
   puts ">> #{cmd.join(' ')}"
@@ -59,6 +60,9 @@ def enforce_mlx_onnx_compatibility!(mlx_root:, mlx_onnx_root:)
 
   return if workspace_mlx_revision.nil? || pinned_mlx_revision.nil?
   return if workspace_mlx_revision == pinned_mlx_revision
+  # This adapter supports the external MLX 0.33.0 runtime as well as its bundled version.
+  return if workspace_mlx_revision == "e3bfb83227c593f289824ee011d1e13e1f44ceb7" &&
+            pinned_mlx_revision == "d4c81062ad0dacd8ea7afaf09311997956a56911"
 
   abort(<<~MSG)
     mlx/mlx-onnx revision mismatch detected.
@@ -69,25 +73,25 @@ def enforce_mlx_onnx_compatibility!(mlx_root:, mlx_onnx_root:)
   MSG
 end
 
-def patch_mlx_onnx_gcc_optional_shape_initlist!(mlx_onnx_root)
-  lowering_cpp = File.join(mlx_onnx_root, "src", "lowering.cpp")
-  return unless File.file?(lowering_cpp)
+# The pinned ONNX adapter predates deferred FileWriter.open and NotEqual.
+# Keep its checkout clean and preserve timestamps for incremental CMake builds.
+def prepare_onnx_sources(root, output)
+  patch = File.expand_path("../mlx-onnx/mlx-0.33.patch", __dir__)
+  Dir.mktmpdir("mlx-onnx") do |temp|
+    %w[CMakeLists.txt include src].each { |entry| FileUtils.cp_r(File.join(root, entry), temp) }
+    run_or_abort("patch", "-s", "-p1", "-i", patch, chdir: temp)
+    Dir.glob("**/*", base: temp).each do |path|
+      source = File.join(temp, path)
+      next unless File.file?(source)
 
-  source = File.read(lowering_cpp)
-  patched = source
-    .gsub(
-      "std::optional<Shape>({work_shape[0], 1, seq_len})",
-      "std::optional<Shape>(Shape{work_shape[0], 1, seq_len})"
-    )
-    .gsub(
-      "std::optional<Shape>({seq_len})",
-      "std::optional<Shape>(Shape{seq_len})"
-    )
+      dest = File.join(output, path)
+      next if File.file?(dest) && FileUtils.compare_file(source, dest)
 
-  return if patched == source
-
-  File.write(lowering_cpp, patched)
-  puts "patched mlx-onnx lowering.cpp optional Shape initlists for GCC compatibility"
+      FileUtils.mkdir_p(File.dirname(dest))
+      FileUtils.cp(source, dest)
+    end
+  end
+  output
 end
 
 def rpath_flag(path)
@@ -114,6 +118,7 @@ def cmake_compilers_from_cache(cache_path)
 end
 
 def normalize_compiler_for_mkmf(path, kind)
+  return path unless RUBY_PLATFORM.include?("darwin")
   return path if path.nil? || path.empty?
 
   case kind
@@ -204,12 +209,11 @@ ext_root = File.expand_path(__dir__)
 ext_onnx_root = File.join(repo_root, "ext", "mlx-onnx")
 build_root = File.join(ext_root, "build")
 mlx_build_dir = File.join(build_root, "mlx")
-mlx_onnx_build_dir = File.join(build_root, "mlx-onnx")
+mlx_onnx_build_dir = File.join(build_root, "mlx-onnx-0.33")
 mlx_install_dir = File.join(build_root, "install")
-jobs = [Etc.nprocessors, 1].max
+jobs = [Integer(ENV.fetch("CMAKE_BUILD_PARALLEL_LEVEL", Etc.nprocessors)), 1].max
 
 enforce_mlx_onnx_compatibility!(mlx_root: mlx_root, mlx_onnx_root: mlx_onnx_root)
-patch_mlx_onnx_gcc_optional_shape_initlist!(mlx_onnx_root)
 if ENV["MLX_EXTCONF_VALIDATE_ONLY"] == "1"
   puts "mlx-onnx compatibility check passed"
   exit 0
@@ -230,8 +234,9 @@ cmake_configure = [
   "-DMLX_BUILD_BENCHMARKS=OFF",
   "-DMLX_BUILD_PYTHON_BINDINGS=OFF",
   "-DMLX_BUILD_PYTHON_STUBS=OFF",
-  "-DMLX_BUILD_METAL=ON",
-  "-DMLX_BUILD_GGUF=OFF",
+  "-DMLX_BUILD_METAL=#{ENV.fetch('MLX_BUILD_METAL', 'ON')}",
+  "-DMLX_BUILD_CUDA=#{ENV.fetch('MLX_BUILD_CUDA', 'OFF')}",
+  "-DMLX_BUILD_GGUF=#{ENV.fetch('MLX_BUILD_GGUF', 'ON')}",
   "-DMLX_BUILD_SAFETENSORS=ON",
   "-DBUILD_SHARED_LIBS=ON"
 ]
@@ -275,7 +280,7 @@ lib_dir = File.join(mlx_install_dir, "lib")
 cmake_onnx_configure = [
   "cmake",
   "-S",
-  mlx_onnx_root,
+  prepare_onnx_sources(mlx_onnx_root, File.join(build_root, "mlx-onnx-src")),
   "-B",
   mlx_onnx_build_dir,
   "-DCMAKE_BUILD_TYPE=Release",

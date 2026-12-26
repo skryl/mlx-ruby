@@ -11,6 +11,20 @@ module MLX
         @state = {}
       end
 
+      attr_reader :training
+
+      def self.is_module(value)
+        value.is_a?(Module)
+      end
+
+      def [](key)
+        @state[key.to_s]
+      end
+
+      def []=(key, value)
+        assign_member(key.to_s, value)
+      end
+
       def state
         @state
       end
@@ -112,10 +126,10 @@ module MLX
         self
       end
 
-      def apply(fn = nil, &block)
+      def apply(fn = nil, filter_fn: nil, &block)
         callback = fn || block
         if callback
-          update(filter_and_map(method(:valid_parameter_filter), callback))
+          update(filter_and_map(filter_fn || method(:valid_parameter_filter), callback))
         end
         self
       end
@@ -144,6 +158,10 @@ module MLX
       end
 
       def freeze(recurse: true, keys: nil, strict: false)
+        if strict && recurse && keys
+          validate_recursive_keys(keys)
+          strict = false
+        end
         freeze_impl = lambda do |_name, mod|
           local_keys = keys
           if local_keys.nil?
@@ -171,6 +189,10 @@ module MLX
       end
 
       def unfreeze(recurse: true, keys: nil, strict: false)
+        if strict && recurse && keys
+          validate_recursive_keys(keys)
+          strict = false
+        end
         unfreeze_impl = lambda do |_name, mod|
           if keys.nil?
             mod.__send__(:no_grad).clear
@@ -190,16 +212,19 @@ module MLX
 
       def train(mode = true)
         @training = !!mode
+        MLX::Utils.tree_flatten(children).each do |_, child|
+          child.train(mode) if child.is_a?(Module)
+        end
         self
       end
 
       def eval
-        @training = false
-        self
+        train(false)
       end
 
-      def set_dtype(*_args, **_kwargs)
-        self
+      def set_dtype(dtype, predicate: ->(type) { MLX::Core.issubdtype(type, MLX::Core.floating) }, &block)
+        predicate = block if block
+        apply { |x| !predicate || predicate.call(x.dtype) ? x.astype(dtype) : x }
       end
 
       def method_missing(name, *args, &block)
@@ -264,7 +289,7 @@ module MLX
       end
 
       def trainable_parameter_filter(module_obj, key, value)
-        valid_parameter_filter(module_obj, key, value) && !module_obj.no_grad.include?(key.to_s)
+        valid_parameter_filter(module_obj, key, value) && !module_obj.__send__(:no_grad).include?(key.to_s)
       end
 
       def filter_and_map(filter_fn, map_fn = nil, is_leaf_fn: nil)
@@ -301,6 +326,15 @@ module MLX
           end
         else
           raise RuntimeError, "Unexpected leaf found while traversing the module"
+        end
+      end
+
+      public :filter_and_map, :valid_parameter_filter, :trainable_parameter_filter, :valid_child_filter
+
+      def validate_recursive_keys(keys)
+        members = modules.flat_map { |mod| mod.state.keys }
+        Array(keys).each do |key|
+          raise KeyError, "Module doesn't contain member #{key}." unless members.include?(key.to_s)
         end
       end
 

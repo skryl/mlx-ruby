@@ -10,6 +10,9 @@ module MLX
           self.bias = MLX::Core.zeros([dims], MLX::Core.float32)
         end
         @dims = dims
+        eps ||= 1e-5
+        raise ArgumentError, "eps must be positive" unless eps.positive?
+
         @eps = eps
       end
 
@@ -53,6 +56,9 @@ module MLX
           self.weight = MLX::Core.ones([dims], MLX::Core.float32)
           self.bias = MLX::Core.zeros([dims], MLX::Core.float32) if bias
         end
+        eps ||= 1e-5
+        raise ArgumentError, "eps must be positive" unless eps.positive?
+
         @eps = eps
         @dims = dims
       end
@@ -68,6 +74,9 @@ module MLX
       def initialize(dims, eps: 1e-5)
         super()
         self.weight = MLX::Core.ones([dims], MLX::Core.float32)
+        eps ||= 1e-5
+        raise ArgumentError, "eps must be positive" unless eps.positive?
+
         @eps = eps
       end
 
@@ -85,6 +94,9 @@ module MLX
         end
         @num_groups = num_groups
         @dims = dims
+        eps ||= 1e-5
+        raise ArgumentError, "eps must be positive" unless eps.positive?
+
         @eps = eps
         @pytorch_compatible = pytorch_compatible
       end
@@ -142,6 +154,9 @@ module MLX
         super()
 
         @num_features = num_features
+        eps ||= 1e-5
+        raise ArgumentError, "eps must be positive" unless eps.positive?
+
         @eps = eps
         @momentum = momentum
         @track_running_stats = track_running_stats
@@ -168,8 +183,12 @@ module MLX
           raise ArgumentError, "Expected input tensor to have 2, 3 or 4 dimensions, but got #{x.ndim}"
         end
 
-        mean, var = calc_stats(x)
+        if training && x.shape[0...-1].reduce(:*) == 1
+          raise ArgumentError, "BatchNorm training requires more than one value per channel"
+        end
+        mean, var = training || !@track_running_stats ? calc_stats(x) : [running_mean, running_var]
         if training && @track_running_stats
+          unbiased_var = MLX::Core.var(x, (0...(x.ndim - 1)).to_a, ddof: 1)
           mu = @momentum
           self.running_mean = MLX::Core.add(
             MLX::Core.multiply(1.0 - mu, running_mean),
@@ -177,11 +196,8 @@ module MLX
           )
           self.running_var = MLX::Core.add(
             MLX::Core.multiply(1.0 - mu, running_var),
-            MLX::Core.multiply(mu, var)
+            MLX::Core.multiply(mu, unbiased_var)
           )
-        elsif @track_running_stats
-          mean = running_mean
-          var = running_var
         end
 
         out = MLX::Core.multiply(

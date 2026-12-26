@@ -37,21 +37,33 @@ module MLX
           raise ArgumentError, "Targets shape #{targets.shape} does not match logits shape #{logits.shape}."
         end
 
-        score = if targets_as_probs
-          MLX::Core.sum(MLX::Core.multiply(logits, targets), axis)
+        mx = MLX::Core
+        use_fast = mx.default_device.type == :gpu && !targets_as_probs && label_smoothing.zero? &&
+                   [-1, logits.ndim - 1].include?(axis) && mx.issubdtype(logits.dtype, mx.floating) &&
+                   mx.issubdtype(targets.dtype, mx.integer)
+        if use_fast
+          loss = mx.cross_entropy(logits, targets).astype(logits.dtype)
         else
-          idx = MLX::Core.expand_dims(targets, axis)
-          MLX::Core.squeeze(MLX::Core.take_along_axis(logits, idx, axis), axis)
-        end
-
-        logsumexp_logits = MLX::Core.logsumexp(logits, axis)
-        loss = if label_smoothing > 0
-          adjusted_score = MLX::Core.multiply(score, 1 - label_smoothing)
-          mean_logits = MLX::Core.mean(logits, axis)
-          smoothed_loss = MLX::Core.multiply(mean_logits, -label_smoothing)
-          MLX::Core.add(MLX::Core.subtract(logsumexp_logits, adjusted_score), smoothed_loss)
-        else
-          MLX::Core.subtract(logsumexp_logits, score)
+          # Exclude the selected term from the reduction to preserve small losses
+          # even when one class has nearly all the probability mass.
+          max_idx = mx.stop_gradient(mx.argmax(logits, axis, true))
+          peak = mx.take_along_axis(logits, max_idx, axis)
+          index_shape = Array.new(logits.ndim, 1)
+          index_shape[axis] = logits.shape[axis]
+          indices = mx.arange(logits.shape[axis], mx.int32).reshape(index_shape)
+          is_max = mx.equal(indices, max_idx)
+          shifted = mx.where(is_max, 0.0, logits - peak)
+          if targets_as_probs
+            score = mx.sum(shifted * targets, axis)
+            other = mx.where(is_max, 0.0, mx.exp(shifted))
+            loss = mx.log1p(mx.sum(other, axis)) - score
+          else
+            target_idx = mx.expand_dims(targets, axis)
+            score = mx.squeeze(mx.take_along_axis(shifted, target_idx, axis), axis)
+            other = mx.where(mx.equal(indices, target_idx), -Float::INFINITY, shifted)
+            loss = mx.logaddexp(mx.logsumexp(other, axis) - score, 0.0)
+          end
+          loss += label_smoothing * (score - mx.mean(shifted, axis)) if label_smoothing.positive?
         end
 
         unless weights.nil?

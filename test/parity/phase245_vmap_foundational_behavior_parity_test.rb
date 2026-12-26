@@ -32,7 +32,7 @@ class Phase245VmapFoundationalBehaviorParityTest < Minitest::Test
     assert_equal [[1.0, 4.0], [9.0, 16.0]], tree_out[1].to_a
 
     indexing = MLX::Core.vmap(->(v) { v.__getitem__(1) })
-    assert_equal [2.0, 3.0], indexing.call(x).to_a
+    assert_equal [2.0, 4.0], indexing.call(x).to_a
 
     reduce = MLX::Core.vmap(->(v) { MLX::Core.sum(v) })
     assert_equal [3.0, 7.0], reduce.call(x).to_a

@@ -38,12 +38,12 @@ if MLX.native_available? &&
     target_device = case requested_device
                     when "cpu"
                       MLX::Core.cpu
-                    when "gpu", "metal"
-                      if MLX::Core.respond_to?(:metal_is_available) && MLX::Core.metal_is_available
-                        MLX::Core.gpu
-                      else
-                        MLX::Core.cpu
-                      end
+                    when "gpu"
+                      MLX::Core.is_available(MLX::Core.gpu) ? MLX::Core.gpu : MLX::Core.cpu
+                    when "metal"
+                      MLX::Core.metal_is_available ? MLX::Core.gpu : MLX::Core.cpu
+                    when "cuda"
+                      MLX::Core.cuda_is_available ? MLX::Core.gpu : MLX::Core.cpu
                     else
                       MLX::Core.cpu
                     end

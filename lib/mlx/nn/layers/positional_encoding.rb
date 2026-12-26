@@ -3,8 +3,24 @@
 module MLX
   module NN
     class RoPE < Module
-      def initialize(dims, traditional: false, base: 10_000.0, scale: 1.0)
+      def initialize(dims, traditional: false, base: 10_000.0, scale: 1.0, freqs: nil, partial_rotary_factor: nil)
         super()
+        raise ArgumentError, "RoPE dims must be even" unless dims.even?
+        if freqs && partial_rotary_factor
+          raise ArgumentError, "freqs and partial_rotary_factor are mutually exclusive"
+        end
+        if freqs
+          @freqs = freqs.is_a?(MLX::Core::Array) ? freqs : MLX::Core.array(freqs)
+          raise ArgumentError, "expected #{dims / 2} frequencies" unless @freqs.shape == [dims / 2]
+        elsif partial_rotary_factor
+          unless partial_rotary_factor.positive? && partial_rotary_factor <= 1
+            raise ArgumentError, "partial_rotary_factor must be in (0, 1]"
+          end
+          rotated = (dims * partial_rotary_factor).to_i
+          @freqs = MLX::Core.array(Array.new(dims / 2) do |i|
+            i * 2 < rotated ? base**(2.0 * i / dims) : Float::INFINITY
+          end)
+        end
         @dims = dims
         @traditional = traditional
         @base = base
@@ -12,7 +28,7 @@ module MLX
       end
 
       def call(x, offset: 0)
-        MLX::Core.rope(x, @dims, @traditional, @base, @scale, offset)
+        MLX::Core.rope(x, @dims, @traditional, @freqs ? nil : @base, @scale, offset, @freqs)
       end
     end
 
@@ -85,7 +101,7 @@ module MLX
           MLX::Core.multiply(distance, slope).astype(dtype)
         end
 
-        def create_alibi_slope(num_heads:, dtype:)
+        def create_alibi_slope(num_heads:, dtype: MLX::Core.float32)
           slopes = get_slopes(num_heads)
           out = MLX::Core.array(slopes, dtype)
           MLX::Core.expand_dims(MLX::Core.expand_dims(out, -1), -1)

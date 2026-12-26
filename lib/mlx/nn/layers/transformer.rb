@@ -160,15 +160,12 @@ module MLX
         end
         self.ln = LayerNorm.new(dims)
         @checkpoint = checkpoint
-        @layer_fns = if @checkpoint
-          layers.map { |layer| MLX::NN.checkpoint(layer, ->(a, b) { layer.call(a, b) }) }
-        else
-          layers
-        end
+        @checkpointed = {}.compare_by_identity if checkpoint
       end
 
       def call(x, mask)
-        @layer_fns.each do |layer_fn|
+        layers.each do |layer|
+          layer_fn = @checkpoint ? (@checkpointed[layer] ||= MLX::NN.checkpoint(layer)) : layer
           x = layer_fn.call(x, mask)
         end
         ln.call(x)
@@ -225,7 +222,7 @@ module MLX
           y = dropout1.call(y)
           x = ln1.call(MLX::Core.add(x, y))
 
-          y = cross_attention.call(y, memory, memory, memory_mask)
+          y = cross_attention.call(x, memory, memory, memory_mask)
           y = dropout2.call(y)
           x = ln2.call(MLX::Core.add(x, y))
 
@@ -265,17 +262,12 @@ module MLX
         end
         self.ln = LayerNorm.new(dims)
         @checkpoint = checkpoint
-        @layer_fns = if @checkpoint
-          layers.map do |layer|
-            MLX::NN.checkpoint(layer, ->(a, b, c, d) { layer.call(a, b, c, d) })
-          end
-        else
-          layers
-        end
+        @checkpointed = {}.compare_by_identity if checkpoint
       end
 
       def call(x, memory, x_mask, memory_mask)
-        @layer_fns.each do |layer_fn|
+        layers.each do |layer|
+          layer_fn = @checkpoint ? (@checkpointed[layer] ||= MLX::NN.checkpoint(layer)) : layer
           x = layer_fn.call(x, memory, x_mask, memory_mask)
         end
         ln.call(x)

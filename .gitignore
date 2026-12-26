@@ -87,6 +87,7 @@ uv.lock
 /docs/**/_autosummary*/
 
 # Generated native extension artifacts
+/ext/mlx/.native_build_signature
 /ext/mlx/Makefile
 /ext/mlx/mkmf.log
 /ext/mlx/native.bundle

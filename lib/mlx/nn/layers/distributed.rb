@@ -8,7 +8,7 @@ module MLX
         if group.size == 1
           ->(x) { x }
         else
-          ->(x) { MLX::Core.all_sum(x, group) }
+          ->(x) { MLX::Core.sum_gradients(x, group) }
         end
       end
 
@@ -184,13 +184,13 @@ module MLX
     end
 
     class QuantizedAllToShardedLinear < Module
-      attr_reader :group_size, :bits
+      attr_reader :group_size, :bits, :mode
 
-      def initialize(input_dims, output_dims, bias: true, group_size: 64, bits: 4, group: nil)
+      def initialize(input_dims, output_dims, bias: true, group_size: nil, bits: nil, mode: "affine", group: nil)
         super()
         @group = group || MLX::Core.init(false, "any")
-        @group_size = group_size
-        @bits = bits
+        @mode = mode
+        @group_size, @bits = MLX::NN.__send__(:defaults_for_mode, mode, group_size, bits)
 
         n = @group.size
         if (output_dims % n) != 0
@@ -199,7 +199,7 @@ module MLX
 
         scale = Math.sqrt(1.0 / input_dims)
         weight = MLX::Core.uniform([output_dims / n, input_dims], -scale, scale)
-        q_weight, q_scales, *q_biases = MLX::Core.quantize(weight, group_size, bits)
+        q_weight, q_scales, *q_biases = MLX::Core.quantize(weight, @group_size, @bits, @mode)
         self.weight = q_weight
         self.scales = q_scales
         self.biases = q_biases.empty? ? nil : q_biases[0]
@@ -215,7 +215,7 @@ module MLX
 
       def call(x)
         x = MLX::NN.sum_gradients(@group).call(x)
-        out = MLX::Core.quantized_matmul(x, weight, scales, self.biases, true, @group_size, @bits)
+        out = MLX::Core.quantized_matmul(x, weight, scales, self.biases, true, @group_size, @bits, @mode)
         state.key?("bias") ? MLX::Core.add(out, bias) : out
       end
 
@@ -230,6 +230,7 @@ module MLX
           bias: quantized_linear_layer.state.key?("bias"),
           group_size: quantized_linear_layer.group_size,
           bits: quantized_linear_layer.bits,
+          mode: quantized_linear_layer.mode,
           group: group
         )
         sl.update(
@@ -245,13 +246,13 @@ module MLX
     end
 
     class QuantizedShardedToAllLinear < Module
-      attr_reader :group_size, :bits
+      attr_reader :group_size, :bits, :mode
 
-      def initialize(input_dims, output_dims, bias: true, group_size: 64, bits: 4, group: nil)
+      def initialize(input_dims, output_dims, bias: true, group_size: nil, bits: nil, mode: "affine", group: nil)
         super()
         @group = group || MLX::Core.init(false, "any")
-        @group_size = group_size
-        @bits = bits
+        @mode = mode
+        @group_size, @bits = MLX::NN.__send__(:defaults_for_mode, mode, group_size, bits)
 
         n = @group.size
         if (input_dims % n) != 0
@@ -260,7 +261,7 @@ module MLX
 
         scale = Math.sqrt(1.0 / input_dims)
         weight = MLX::Core.uniform([output_dims, input_dims / n], -scale, scale)
-        q_weight, q_scales, *q_biases = MLX::Core.quantize(weight, group_size, bits)
+        q_weight, q_scales, *q_biases = MLX::Core.quantize(weight, @group_size, @bits, @mode)
         self.weight = q_weight
         self.scales = q_scales
         self.biases = q_biases.empty? ? nil : q_biases[0]
@@ -275,7 +276,7 @@ module MLX
       end
 
       def call(x)
-        out = MLX::Core.quantized_matmul(x, weight, scales, self.biases, true, @group_size, @bits)
+        out = MLX::Core.quantized_matmul(x, weight, scales, self.biases, true, @group_size, @bits, @mode)
         out = MLX::Core.all_sum(out, @group)
         state.key?("bias") ? MLX::Core.add(out, bias) : out
       end
@@ -285,12 +286,21 @@ module MLX
         output_dims, input_packed = quantized_linear_layer.weight.shape
         input_dims = (input_packed * 32) / quantized_linear_layer.bits
 
+        if segments.is_a?(Array) && segments.first.is_a?(Integer)
+          chunk = group.size * quantized_linear_layer.group_size
+          unless [0, *segments, input_dims].each_cons(2).all? { |lo, hi| hi > lo && ((hi - lo) % chunk).zero? }
+            raise ArgumentError, "segments must contain whole quantization groups on every rank"
+          end
+          segments = segments.map { |edge| Rational(edge, input_dims) }
+        end
+
         sl = new(
           input_dims,
           output_dims,
           bias: quantized_linear_layer.state.key?("bias"),
           group_size: quantized_linear_layer.group_size,
           bits: quantized_linear_layer.bits,
+          mode: quantized_linear_layer.mode,
           group: group
         )
         sl.update(

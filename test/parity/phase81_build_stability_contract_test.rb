@@ -16,7 +16,7 @@ class Phase81BuildStabilityContractTest < Minitest::Test
     payload = JSON.parse(File.read(out_file))
     checks = payload.fetch("checks")
 
-    assert_equal true, checks.fetch("gguf_disabled")
+    assert_equal true, checks.fetch("gguf_enabled_by_default")
     assert_equal true, checks.fetch("safetensors_enabled")
     assert_equal true, checks.fetch("configure_retry_present")
     assert_equal true, checks.fetch("retry_cleans_build_root")

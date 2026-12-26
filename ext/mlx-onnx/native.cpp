@@ -218,6 +218,16 @@ static OrderedJson capture_json_shape_from_mx_shape(const mx::Shape& shape) {
   return out;
 }
 
+// JSON numbers cannot represent non-finite values. Use protobuf JSON names
+// so graph round trips retain infinities (e.g. in causal masks) and NaNs.
+static OrderedJson capture_json_float(double value) {
+  if (std::isnan(value))
+    return "NaN";
+  if (std::isinf(value))
+    return value < 0 ? "-Infinity" : "Infinity";
+  return value;
+}
+
 static OrderedJson capture_json_scalar_from_array(const mx::array& array) {
   // Scalar conversion preserves integer types and normalizes floats to JSON
   // numbers (double) for stable serialization.
@@ -241,13 +251,15 @@ static OrderedJson capture_json_scalar_from_array(const mx::array& array) {
     case mx::int64:
       return OrderedJson(array.item<int64_t>());
     case mx::float16:
-      return OrderedJson(static_cast<double>(array.item<mx::float16_t>()));
+      return capture_json_float(
+          static_cast<double>(array.item<mx::float16_t>()));
     case mx::bfloat16:
-      return OrderedJson(static_cast<double>(array.item<mx::bfloat16_t>()));
+      return capture_json_float(
+          static_cast<double>(array.item<mx::bfloat16_t>()));
     case mx::float32:
-      return OrderedJson(static_cast<double>(array.item<float>()));
+      return capture_json_float(static_cast<double>(array.item<float>()));
     case mx::float64:
-      return OrderedJson(array.item<double>());
+      return capture_json_float(array.item<double>());
     default:
       throw std::runtime_error("unsupported dtype for graph ir constant conversion");
   }
@@ -256,7 +268,7 @@ static OrderedJson capture_json_scalar_from_array(const mx::array& array) {
 static OrderedJson capture_json_values_from_array(const mx::array& source) {
   // Constants are eagerly materialized so later lowering/encoding has a single
   // JSON representation independent of backend/device buffers.
-  mx::array array = source;
+  mx::array array = mx::contiguous(source, false, mx::Device::cpu);
   if (array.ndim() == 0) {
     array.eval();
     return capture_json_scalar_from_array(array);
@@ -304,25 +316,26 @@ static OrderedJson capture_json_values_from_array(const mx::array& source) {
       }
       case mx::float16: {
         const mx::float16_t* data = array.data<mx::float16_t>();
-        return capture_build_flat_json_array(
-            size,
-            [&](size_t i) { return OrderedJson(static_cast<double>(data[i])); });
+        return capture_build_flat_json_array(size, [&](size_t i) {
+          return capture_json_float(static_cast<double>(data[i]));
+        });
       }
       case mx::bfloat16: {
         const mx::bfloat16_t* data = array.data<mx::bfloat16_t>();
-        return capture_build_flat_json_array(
-            size,
-            [&](size_t i) { return OrderedJson(static_cast<double>(data[i])); });
+        return capture_build_flat_json_array(size, [&](size_t i) {
+          return capture_json_float(static_cast<double>(data[i]));
+        });
       }
       case mx::float32: {
         const float* data = array.data<float>();
-        return capture_build_flat_json_array(
-            size,
-            [&](size_t i) { return OrderedJson(static_cast<double>(data[i])); });
+        return capture_build_flat_json_array(size, [&](size_t i) {
+          return capture_json_float(static_cast<double>(data[i]));
+        });
       }
       case mx::float64: {
         const double* data = array.data<double>();
-        return capture_build_flat_json_array(size, [&](size_t i) { return OrderedJson(data[i]); });
+        return capture_build_flat_json_array(
+            size, [&](size_t i) { return capture_json_float(data[i]); });
       }
       default:
         throw std::runtime_error("unsupported dtype for graph ir constant conversion");
@@ -373,31 +386,26 @@ static OrderedJson capture_json_values_from_array(const mx::array& source) {
     }
     case mx::float16: {
       const mx::float16_t* data = flat.data<mx::float16_t>();
-      return capture_build_nested_json_array(
-          shape,
-          0,
-          idx,
-          [&](size_t i) { return OrderedJson(static_cast<double>(data[i])); });
+      return capture_build_nested_json_array(shape, 0, idx, [&](size_t i) {
+        return capture_json_float(static_cast<double>(data[i]));
+      });
     }
     case mx::bfloat16: {
       const mx::bfloat16_t* data = flat.data<mx::bfloat16_t>();
-      return capture_build_nested_json_array(
-          shape,
-          0,
-          idx,
-          [&](size_t i) { return OrderedJson(static_cast<double>(data[i])); });
+      return capture_build_nested_json_array(shape, 0, idx, [&](size_t i) {
+        return capture_json_float(static_cast<double>(data[i]));
+      });
     }
     case mx::float32: {
       const float* data = flat.data<float>();
-      return capture_build_nested_json_array(
-          shape,
-          0,
-          idx,
-          [&](size_t i) { return OrderedJson(static_cast<double>(data[i])); });
+      return capture_build_nested_json_array(shape, 0, idx, [&](size_t i) {
+        return capture_json_float(static_cast<double>(data[i]));
+      });
     }
     case mx::float64: {
       const double* data = flat.data<double>();
-      return capture_build_nested_json_array(shape, 0, idx, [&](size_t i) { return OrderedJson(data[i]); });
+      return capture_build_nested_json_array(
+          shape, 0, idx, [&](size_t i) { return capture_json_float(data[i]); });
     }
     default:
       throw std::runtime_error("unsupported dtype for graph ir constant conversion");

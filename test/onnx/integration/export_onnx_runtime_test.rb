@@ -75,6 +75,20 @@ class Phase287ExportOnnxRuntimeParityTest < Minitest::Test
     assert_nested_close(expected, result.first)
   end
 
+  def test_masked_argmax_indices_can_feed_gather_elements
+    mx = MLX::Core
+    x = mx.array([[1.0, 0.0, 2.0], [-2.0, 0.0, -1.0]])
+    fun = lambda do |values|
+      masked = mx.where(mx.not_equal(values, 0.0), values, -Float::INFINITY)
+      indices = mx.argmax(masked, axis: 1, keepdims: true)
+      mx.take_along_axis(values, indices, axis: 1)
+    end
+    payload = JSON.parse(MLX::ONNX.export_graph_ir_json(fun, x))
+    input = payload.fetch("inputs").first.fetch("name")
+
+    assert_nested_close [[2.0], [-1.0]], run_exported_onnx(payload, { input => x.to_a }).first
+  end
+
   private
 
   def python_module_available?(name)

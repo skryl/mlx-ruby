@@ -1,0 +1,89 @@
+--- a/src/io.cpp
++++ b/src/io.cpp
+@@ -20,6 +20,7 @@
+     const std::filesystem::path& path,
+     const std::string& bytes) {
+   mlx::core::io::FileWriter output(path.string());
++  output.open();
+   if (!output.good()) {
+     std::ostringstream out;
+     out << "failed to open file for write: " << path.string();
+--- a/src/mappings.cpp
++++ b/src/mappings.cpp
+@@ -44,7 +44,7 @@
+   return std::nullopt;
+ }
+
+-constexpr std::array<std::pair<const char*, const char*>, 57> kOnnxOpPairs = {{
++constexpr std::array<std::pair<const char*, const char*>, 58> kOnnxOpPairs = {{
+     {"Add", "Add"},
+     {"AddMM", "Gemm"},
+     {"Subtract", "Sub"},
+@@ -72,6 +72,7 @@
+     {"Less", "Less"},
+     {"LessEqual", "LessOrEqual"},
+     {"Equal", "Equal"},
++    {"NotEqual", "Not"},
+     {"LogicalAnd", "And"},
+     {"Select", "Where"},
+     {"Full", "Identity"},
+--- a/src/lowering.cpp
++++ b/src/lowering.cpp
+@@ -3013,6 +3013,23 @@
+   std::optional<Shape> inferred_output_shape;
+   std::optional<std::string> inferred_output_dtype;
+
++  if (op == "NotEqual") {
++    // Reuse Equal's dtype promotion and broadcasting before negating.
++    const auto eq = unique_aux_tensor_name(used_tensor_names, node_index, "equal");
++    OrderedJson equal = node;
++    equal["op"] = "Equal";
++    equal["outputs"] = OrderedJson::array({eq});
++    auto nodes = lower_onnx_node_default(equal, node_index, lowering);
++    nodes.push_back(build_onnx_node_spec(
++        "node_" + std::to_string(node_index) + "_Not",
++        "Not",
++        {eq},
++        outputs,
++        OrderedJson::object()));
++    assign_known_shape_if_present(known_shapes, outputs, known_shape_for(known_shapes, eq));
++    assign_known_dtype_if_present(known_dtypes, outputs, "bool");
++    return nodes;
++  }
+   if (op == "Arange") {
+     return lower_onnx_arange_node(outputs, arguments, lowering);
+   } else if (op == "RandomBits") {
+@@ -5658,6 +5675,8 @@
+     const auto arg_output =
+         unique_aux_tensor_name(used_tensor_names, node_index, "argreduce");
+
++    known_dtypes[arg_output] = "int64";
++    assign_known_dtype_if_present(known_dtypes, outputs, "uint32");
+     const auto arg_shape = infer_argreduce_keepdims_shape(
+         known_shape_for(known_shapes, inputs[0]), arg_axis);
+     if (arg_shape.has_value()) {
+--- a/src/onnx.cpp
++++ b/src/onnx.cpp
+@@ -9,6 +9,7 @@
+ #include <cstdint>
+ #include <cstdlib>
+ #include <cstring>
++#include <limits>
+ #include <sstream>
+ #include <stdexcept>
+ #include <string>
+@@ -543,6 +544,14 @@
+ double numeric_initializer_leaf(
+     const OrderedJson& value,
+     const std::string& numeric_error_message) {
++  if (value.is_string()) {
++    if (value == "-Infinity")
++      return -std::numeric_limits<double>::infinity();
++    if (value == "Infinity")
++      return std::numeric_limits<double>::infinity();
++    if (value == "NaN")
++      return std::numeric_limits<double>::quiet_NaN();
++  }
+   if (!json_is_numeric(value)) {
+     throw std::invalid_argument(numeric_error_message);
+   }

@@ -126,53 +126,6 @@ module MLX
       alias next __next__
     end
 
-    class ArrayAt
-      def initialize(array)
-        @array = array
-        @indices = nil
-      end
-
-      def [](indices)
-        @indices = indices
-        self
-      end
-
-      def add(value)
-        apply(value) { |lhs, rhs| MLX::Core.add(lhs, rhs) }
-      end
-
-      def subtract(value)
-        apply(value) { |lhs, rhs| MLX::Core.subtract(lhs, rhs) }
-      end
-
-      def multiply(value)
-        apply(value) { |lhs, rhs| MLX::Core.multiply(lhs, rhs) }
-      end
-
-      def divide(value)
-        apply(value) { |lhs, rhs| MLX::Core.divide(lhs, rhs) }
-      end
-
-      def maximum(value)
-        apply(value) { |lhs, rhs| MLX::Core.maximum(lhs, rhs) }
-      end
-
-      def minimum(value)
-        apply(value) { |lhs, rhs| MLX::Core.minimum(lhs, rhs) }
-      end
-
-      private
-
-      def apply(value)
-        raise ArgumentError, "must provide indices to array.at first" if @indices.nil?
-
-        current = @array.__getitem__(@indices)
-        rhs = value.is_a?(MLX::Core::Array) ? value : MLX::Core.array(value, current.dtype)
-        updated = yield(current, rhs)
-        @array.__setitem__(@indices, updated)
-      end
-    end
-
     class DLPackCapsule
       attr_reader :array, :dtype, :shape, :device, :stream
 
@@ -352,7 +305,8 @@ module MLX
         native_array(value, target_dtype)
       end
 
-      def mean(array, axis = nil, positional_keepdims = nil, keepdims: nil)
+      def mean(array, dim = nil, positional_keepdims = nil, axis: dim, keepdims: nil, stream: nil)
+        return self.stream(stream) { mean(array, axis, positional_keepdims, keepdims: keepdims) } if stream
         ensure_native!
         keepdims_v = resolve_keepdims_argument(positional_keepdims, keepdims)
         reduced = reduce_mean(array, axis)
@@ -364,7 +318,8 @@ module MLX
         reduced
       end
 
-      def load(file, format = nil, return_metadata = false)
+      def load(file, type = nil, metadata = false, format: type, return_metadata: metadata, stream: nil)
+        return self.stream(stream) { load(file, format, return_metadata) } if stream
         ensure_native!
         format_name = (format || infer_format(file)).to_s
         if format_name == "npz"
@@ -404,15 +359,7 @@ module MLX
         end
       end
 
-      def full_like(array, fill_value, dtype = nil)
-        ensure_native!
-        raise TypeError, "full_like expects an MLX::Core::Array" unless array.is_a?(MLX::Core::Array)
-
-        target_dtype = dtype || array.dtype
-        full(array.shape, fill_value, target_dtype)
-      end
-
-      def grad(fun, argnums = nil, argnames = nil)
+      def grad(fun, numbers = nil, names = nil, argnums: numbers, argnames: names)
         ensure_native!
         if fun.is_a?(CustomFunction) && fun.custom_vjp?
           return build_custom_vjp_grad_function(fun)
@@ -422,7 +369,7 @@ module MLX
         build_grad_like_function(fun, argnums_v, argnames_v, false)
       end
 
-      def value_and_grad(fun, argnums = nil, argnames = nil)
+      def value_and_grad(fun, numbers = nil, names = nil, argnums: numbers, argnames: names)
         ensure_native!
         if fun.is_a?(CustomFunction) && fun.custom_vjp?
           return build_custom_vjp_value_and_grad_function(fun)
@@ -432,46 +379,28 @@ module MLX
         build_grad_like_function(fun, argnums_v, argnames_v, true)
       end
 
-      def compile(fun, inputs = nil, outputs = nil, shapeless = false)
+      def compile(fun, in_state = nil, out_state = nil, dynamic = false,
+                  inputs: in_state, outputs: out_state, shapeless: dynamic)
         ensure_native!
         cache = {}
-
         lambda do |*args, **kwargs|
           flat_inputs = []
           input_spec = flatten_tree_spec([args, kwargs], flat_inputs, false)
-          key = structure_cache_key(input_spec)
-
-          entry = cache[key]
-          unless entry
-            output_spec = nil
-            lifted = lambda do |*flat_vars|
-              rebuilt, cursor = inflate_tree_from_arrays(input_spec, flat_vars, 0)
-              unless cursor == flat_vars.length
-                raise RuntimeError, "internal input reconstruction mismatch"
-              end
-
-              call_args = rebuilt[0]
-              call_kwargs = rebuilt[1]
-              raw_output = fun.call(*call_args, **call_kwargs)
-
-              flat_output = []
-              output_spec = flatten_tree_spec(raw_output, flat_output, false)
-              flat_output
-            end
-
-            compiled = native_compile(lifted, inputs, outputs, shapeless)
-            entry = { fn: compiled, output_spec: -> { output_spec } }
-            cache[key] = entry
-          end
+          slots = capture_slots(inputs)
+          slots.each { |container, key| flat_inputs << container[key] }
+          key = [structure_cache_key(input_spec), slots.length]
+          entry = cache[key] ||= compile_tree(fun, input_spec, inputs, outputs, shapeless)
 
           flat_output = normalize_array_sequence(entry[:fn].call(*flat_inputs), "compiled output")
           spec = entry[:output_spec].call
           raise RuntimeError, "missing output structure from compiled function" if spec.nil?
 
           rebuilt, cursor = inflate_tree_from_arrays(spec, flat_output, 0)
-          unless cursor == flat_output.length
-            raise RuntimeError, "internal output reconstruction mismatch"
+          destinations = capture_slots(outputs)
+          unless cursor + destinations.length == flat_output.length
+            raise RuntimeError, "compiled output state changed structure between calls"
           end
+          destinations.each_with_index { |(obj, k), i| obj[k] = flat_output[cursor + i] }
           rebuilt
         end
       end
@@ -545,7 +474,7 @@ module MLX
         native_vjp(fun, primals, cotangents)
       end
 
-      def vmap(fun, in_axes = nil, out_axes = nil)
+      def vmap(fun, in_dims = nil, out_dims = nil, in_axes: in_dims, out_axes: out_dims)
         ensure_native!
         if fun.is_a?(CustomFunction) && fun.custom_vmap?
           return custom_vmap_callable(fun, in_axes, out_axes)
@@ -568,8 +497,11 @@ module MLX
         Iinfo.new(dtype)
       end
 
-      def from_dlpack(dlpack_value)
-        case dlpack_value
+      def from_dlpack(dlpack_value, copy: nil)
+        if !dlpack_value.is_a?(Array) && dlpack_value.respond_to?(:__dlpack__)
+          dlpack_value = dlpack_value.__dlpack__
+        end
+        array = case dlpack_value
         when MLX::Core::DLPackCapsule
           dlpack_value.array
         when MLX::Core::Array
@@ -577,6 +509,7 @@ module MLX
         else
           raise TypeError, "from_dlpack expects MLX::Core::DLPackCapsule or MLX::Core::Array"
         end
+        copy ? self.copy(array) : array
       end
 
       private
@@ -1065,6 +998,45 @@ module MLX
         end
       end
 
+      # Store locations instead of copies so externally held nested state (for
+      # example an optimizer or the random key) keeps its identity.
+      def capture_slots(tree, slots = [])
+        return slots if tree.nil?
+
+        tree = tree.state if tree.is_a?(MLX::NN::Module)
+        unless tree.is_a?(::Array) || tree.is_a?(::Hash)
+          raise ArgumentError, "compiled state must be an array, hash or module"
+        end
+        keys = tree.is_a?(::Hash) ? tree.each_key : tree.each_index
+        keys.each do |key|
+          case (item = tree[key])
+          when MLX::Core::Array then slots << [tree, key]
+          when ::Array, ::Hash, MLX::NN::Module then capture_slots(item, slots)
+          end
+        end
+        slots
+      end
+
+      def compile_tree(fun, input_spec, inputs, outputs, shapeless)
+        output_spec = nil
+        lifted = lambda do |*flat_vars|
+          (args, kwargs), cursor = inflate_tree_from_arrays(input_spec, flat_vars, 0)
+          slots = capture_slots(inputs)
+          originals = slots.map { |obj, key| obj[key] }
+          begin
+            slots.each_with_index { |(obj, key), i| obj[key] = flat_vars.fetch(cursor + i) }
+            output = fun.call(*args, **kwargs)
+            arrays = []
+            output_spec = flatten_tree_spec(output, arrays, false)
+            capture_slots(outputs).each { |obj, key| arrays << obj[key] }
+            arrays
+          ensure
+            slots.each_with_index { |(obj, key), i| obj[key] = originals[i] }
+          end
+        end
+        { fn: native_compile(lifted, inputs, outputs, shapeless), output_spec: -> { output_spec } }
+      end
+
       def flatten_tree_spec(value, arrays, strict_arrays)
         if value.is_a?(MLX::Core::Array)
           arrays << value
@@ -1185,14 +1157,6 @@ module MLX
         ArrayAt.new(self)
       end
 
-      def real
-        MLX::Core.real(self)
-      end
-
-      def imag
-        MLX::Core.imag(self)
-      end
-
       def itemsize
         dtype.size
       end
@@ -1201,201 +1165,25 @@ module MLX
         size * itemsize
       end
 
-      def add(other)
-        MLX::Core.add(self, other)
+      %i[
+        real imag add subtract multiply divide exp sin cos mean sum var std max min squeeze square
+        sqrt rsqrt reciprocal abs all any argmax argmin astype conj cummax cummin cumprod cumsum
+        diag diagonal flatten log log10 log1p log2 logcumsumexp logsumexp maximum minimum moveaxis
+        prod round split swapaxes view
+      ].each do |name|
+        define_method(name) { |*args, **opts| Core.public_send(name, self, *args, **opts) }
       end
 
-      def subtract(other)
-        MLX::Core.subtract(self, other)
+      def reshape(*shape, stream: nil)
+        target = shape.length == 1 && shape.first.is_a?(::Array) ? shape.first : shape
+        Core.reshape(self, target, stream: stream)
       end
 
-      def multiply(other)
-        MLX::Core.multiply(self, other)
-      end
+      def transpose(*args, axes: nil, stream: nil)
+        raise ArgumentError, "multiple values for axes" if axes && !args.empty?
 
-      def divide(other)
-        MLX::Core.divide(self, other)
-      end
-
-      def exp
-        MLX::Core.exp(self)
-      end
-
-      def sin
-        MLX::Core.sin(self)
-      end
-
-      def cos
-        MLX::Core.cos(self)
-      end
-
-      def mean(axis = nil, keepdims_positional = nil, keepdims: nil)
-        MLX::Core.mean(self, axis, keepdims_positional, keepdims: keepdims)
-      end
-
-      def sum(axis = nil)
-        MLX::Core.sum(self, axis)
-      end
-
-      def var(axis = nil, keepdims = nil, ddof = nil)
-        MLX::Core.var(self, axis, keepdims, ddof)
-      end
-
-      def std(axis = nil, keepdims = nil, ddof = nil)
-        MLX::Core.std(self, axis, keepdims, ddof)
-      end
-
-      def max(axis = nil, keepdims = nil)
-        MLX::Core.max(self, axis, keepdims)
-      end
-
-      def min(axis = nil, keepdims = nil)
-        MLX::Core.min(self, axis, keepdims)
-      end
-
-      def reshape(*shape)
-        target = shape.length == 1 ? shape[0] : shape
-        MLX::Core.reshape(self, target)
-      end
-
-      def transpose(axes = nil)
-        MLX::Core.transpose(self, axes)
-      end
-
-      def squeeze(axis = nil)
-        MLX::Core.squeeze(self, axis)
-      end
-
-      def square
-        MLX::Core.square(self)
-      end
-
-      def sqrt
-        MLX::Core.sqrt(self)
-      end
-
-      def rsqrt
-        MLX::Core.rsqrt(self)
-      end
-
-      def reciprocal
-        MLX::Core.reciprocal(self)
-      end
-
-      def abs
-        MLX::Core.abs(self)
-      end
-
-      def all(axis = nil, keepdims = nil)
-        MLX::Core.all(self, axis, keepdims)
-      end
-
-      def any(axis = nil, keepdims = nil)
-        MLX::Core.any(self, axis, keepdims)
-      end
-
-      def argmax(axis = nil, keepdims = nil)
-        MLX::Core.argmax(self, axis, keepdims)
-      end
-
-      def argmin(axis = nil, keepdims = nil)
-        MLX::Core.argmin(self, axis, keepdims)
-      end
-
-      def astype(dtype, stream = nil)
-        if stream.nil?
-          MLX::Core.astype(self, dtype)
-        else
-          MLX::Core.astype(self, dtype, stream)
-        end
-      end
-
-      def conj
-        MLX::Core.conj(self)
-      end
-
-      def cummax(*args)
-        MLX::Core.cummax(self, *args)
-      end
-
-      def cummin(*args)
-        MLX::Core.cummin(self, *args)
-      end
-
-      def cumprod(*args)
-        MLX::Core.cumprod(self, *args)
-      end
-
-      def cumsum(*args)
-        MLX::Core.cumsum(self, *args)
-      end
-
-      def diag(*args)
-        MLX::Core.diag(self, *args)
-      end
-
-      def diagonal(*args)
-        MLX::Core.diagonal(self, *args)
-      end
-
-      def flatten(start_axis = 0, end_axis = -1)
-        MLX::Core.flatten(self, start_axis, end_axis)
-      end
-
-      def log
-        MLX::Core.log(self)
-      end
-
-      def log10
-        MLX::Core.log10(self)
-      end
-
-      def log1p
-        MLX::Core.log1p(self)
-      end
-
-      def log2
-        MLX::Core.log2(self)
-      end
-
-      def logcumsumexp(*args)
-        MLX::Core.logcumsumexp(self, *args)
-      end
-
-      def logsumexp(*args)
-        MLX::Core.logsumexp(self, *args)
-      end
-
-      def maximum(other)
-        MLX::Core.maximum(self, other)
-      end
-
-      def minimum(other)
-        MLX::Core.minimum(self, other)
-      end
-
-      def moveaxis(source, destination)
-        MLX::Core.moveaxis(self, source, destination)
-      end
-
-      def prod(axis = nil, keepdims = nil)
-        MLX::Core.prod(self, axis, keepdims)
-      end
-
-      def round(decimals = 0)
-        MLX::Core.round(self, decimals)
-      end
-
-      def split(indices_or_sections, axis = 0)
-        MLX::Core.split(self, indices_or_sections, axis)
-      end
-
-      def swapaxes(axis1, axis2)
-        MLX::Core.swapaxes(self, axis1, axis2)
-      end
-
-      def view(dtype)
-        MLX::Core.view(self, dtype)
+        axes ||= args.length > 1 || args.first.is_a?(Integer) ? args : args.first
+        Core.transpose(self, axes, stream: stream)
       end
 
       def eps
@@ -1482,7 +1270,9 @@ module MLX
         object_id.hash
       end
 
-      def __array_namespace__
+      def __array_namespace__(api_version: nil)
+        raise NotImplementedError, "Explicitly specifying api_version is not yet implemented." if api_version
+
         MLX::Core
       end
 
@@ -1664,22 +1454,8 @@ module MLX
         end
       end
 
-      def __getitem__(index)
-        self[index]
-      end
-
-      def __setitem__(index, value)
-        fast_path = __setitem_1d_device_fast_path(index, value)
-        return fast_path unless fast_path.nil?
-
-        copy = __ruby_deep_copy(to_a)
-        replacement = value.is_a?(MLX::Core::Array) ? value.to_a : value
-        __apply_setitem!(copy, index, replacement)
-        MLX::Core.array(copy, dtype)
-      end
-
       def __copy__
-        MLX::Core.array(to_a, dtype)
+        Core.copy(self)
       end
 
       def __deepcopy__(_memo = nil)
@@ -1738,173 +1514,11 @@ module MLX
       end
 
       alias __dlpack_device__ __dlpack_device
-
-      private
-
-      def __setitem_1d_device_fast_path(index, replacement)
-        return nil unless ndim == 1
-
-        if index.is_a?(::Integer)
-          normalized = __normalize_1d_index(index)
-          index_array = MLX::Core.array([normalized], MLX::Core.int32)
-          values_array = __coerce_setitem_values_1d(replacement, 1)
-          return MLX::Core.put_along_axis(self, index_array, values_array, 0)
-        end
-
-        if index.is_a?(MLX::Core::Array) && index.ndim == 1
-          case __dtype_name(index.dtype)
-          when "bool_"
-            return nil unless index.shape[0] == shape[0]
-
-            replacement_array = __coerce_setitem_mask_values_1d(replacement, shape[0])
-            return MLX::Core.where(index, replacement_array, self)
-          when "uint8", "uint16", "uint32", "uint64", "int8", "int16", "int32", "int64"
-            index_array = index.astype(MLX::Core.int32)
-            values_array = __coerce_setitem_values_1d(replacement, index_array.size)
-            return MLX::Core.put_along_axis(self, index_array, values_array, 0)
-          end
-        end
-
-        return nil unless index.is_a?(::Array) && index.all? { |entry| entry.is_a?(::Integer) }
-
-        normalized = index.map { |entry| __normalize_1d_index(entry) }
-        index_array = MLX::Core.array(normalized, MLX::Core.int32)
-        values_array = __coerce_setitem_values_1d(replacement, normalized.length)
-        MLX::Core.put_along_axis(self, index_array, values_array, 0)
-      rescue StandardError
-        nil
-      end
-
-      def __normalize_1d_index(index)
-        size_1d = shape[0]
-        normalized = index
-        normalized += size_1d if normalized.negative?
-        if normalized.negative? || normalized >= size_1d
-          raise IndexError, "index out of range"
-        end
-
-        normalized
-      end
-
-      def __coerce_setitem_values_1d(values, count)
-        case values
-        when MLX::Core::Array
-          return MLX::Core.full([count], values, dtype) if values.size == 1 && count > 1
-          raise ArgumentError, "__setitem__ replacement values must match index list length" if values.size != count
-
-          MLX::Core.reshape(values.astype(dtype), [count])
-        when ::Array
-          value_array = MLX::Core.array(values, dtype)
-          return MLX::Core.full([count], value_array, dtype) if value_array.size == 1 && count > 1
-          raise ArgumentError, "__setitem__ replacement values must match index list length" if value_array.size != count
-
-          MLX::Core.reshape(value_array, [count])
-        else
-          MLX::Core.full([count], values, dtype)
-        end
-      end
-
-      def __coerce_setitem_mask_values_1d(values, count)
-        case values
-        when MLX::Core::Array
-          return MLX::Core.full([count], values, dtype) if values.size == 1
-          raise ArgumentError, "__setitem__ replacement values must match mask length" if values.size != count
-
-          MLX::Core.reshape(values.astype(dtype), [count])
-        when ::Array
-          value_array = MLX::Core.array(values, dtype)
-          return MLX::Core.full([count], value_array, dtype) if value_array.size == 1
-          raise ArgumentError, "__setitem__ replacement values must match mask length" if value_array.size != count
-
-          MLX::Core.reshape(value_array, [count])
-        else
-          MLX::Core.full([count], values, dtype)
-        end
-      end
-
-      def __dtype_name(dtype_obj)
-        if dtype_obj.respond_to?(:name)
-          dtype_obj.name.to_s
-        else
-          dtype_obj.to_s
-        end
-      end
-
-      def __apply_setitem!(data, index, replacement)
-        if index.is_a?(::Integer)
-          data[index] = replacement
-          return
-        end
-
-        normalized = if index.is_a?(MLX::Core::Array)
-          index.to_a
-        elsif index.is_a?(::Array)
-          index
-        else
-          raise ArgumentError, "__setitem__ supports Integer, Integer list, or boolean mask indices"
-        end
-
-        unless data.is_a?(::Array)
-          raise ArgumentError, "__setitem__ list/mask indices require array values"
-        end
-
-        if normalized.all? { |v| v == true || v == false }
-          __apply_boolean_mask_setitem!(data, normalized, replacement)
-          return
-        end
-
-        unless normalized.all? { |v| v.is_a?(::Integer) }
-          raise ArgumentError, "__setitem__ list indices must be all Integers or all booleans"
-        end
-
-        __apply_integer_list_setitem!(data, normalized, replacement)
-      end
-
-      def __apply_boolean_mask_setitem!(data, mask, replacement)
-        if mask.length != data.length
-          raise ArgumentError, "__setitem__ boolean mask must match array length"
-        end
-
-        replacement_values = replacement.is_a?(::Array) ? replacement.flatten : nil
-        replacement_index = 0
-
-        mask.each_with_index do |flag, i|
-          next unless flag
-
-          if replacement_values
-            if replacement_index >= replacement_values.length
-              raise ArgumentError, "__setitem__ replacement values shorter than mask true count"
-            end
-            data[i] = replacement_values[replacement_index]
-            replacement_index += 1
-          else
-            data[i] = replacement
-          end
-        end
-      end
-
-      def __apply_integer_list_setitem!(data, indices, replacement)
-        if replacement.is_a?(::Array)
-          values = replacement.flatten
-          if values.length == 1
-            indices.each { |i| data[i] = values[0] }
-            return
-          end
-          if values.length != indices.length
-            raise ArgumentError, "__setitem__ replacement values must match index list length"
-          end
-
-          indices.each_with_index { |i, offset| data[i] = values[offset] }
-        else
-          indices.each { |i| data[i] = replacement }
-        end
-      end
-
-      def __ruby_deep_copy(value)
-        return value.map { |item| __ruby_deep_copy(item) } if value.is_a?(::Array)
-
-        value
-      end
     end
   end
 end
+
+require_relative "core/operations"
+require_relative "core/array_api"
+require_relative "core/indexing"
+require_relative "core/namespaces"

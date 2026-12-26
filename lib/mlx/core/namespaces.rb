@@ -1,0 +1,198 @@
+# frozen_string_literal: true
+
+module MLX
+  module Core
+    # The flat Core API predates the Python submodules. Share the implementations
+    # while preserving distinct names for functions such as split and trace.
+    module Namespace
+      def forward(*methods, **renamed)
+        methods.each { |name| renamed[name] = name }
+        renamed.each do |name, target|
+          define_singleton_method(name) { |*args, **kwargs, &block| Core.public_send(target, *args, **kwargs, &block) }
+        end
+      end
+    end
+
+    module FFT
+      extend Namespace
+      forward :fft, :fft2, :fftn, :ifft, :ifft2, :ifftn, :rfft, :rfft2, :rfftn, :irfft, :irfft2,
+              :irfftn, :fftshift, :ifftshift, :fftfreq, :rfftfreq, :hfft, :ihfft, :stft, :istft
+    end
+
+    module Linalg
+      extend Namespace
+      forward :cholesky, :cholesky_inv, :cross, :det, :eig, :eigh, :eigvals, :eigvalsh,
+              :inv, :lu, :lu_factor, :matmul, :matrix_norm, :matrix_transpose, :norm, :outer,
+              :pinv, :qr, :slogdet, :solve, :solve_triangular, :svd, :tensordot, :tri_inv,
+              :vecdot, :vector_norm
+
+      def self.diagonal(x, offset: 0, stream: nil)
+        Core.diagonal(x, offset, -2, -1, stream)
+      end
+
+      def self.trace(x, offset: 0, dtype: nil, stream: nil)
+        Core.trace(x, offset, -2, -1, dtype, stream)
+      end
+    end
+
+    module Fast
+      extend Namespace
+      forward :cross_entropy, :cuda_kernel, :gated_delta_update, :layer_norm, :metal_kernel,
+              :precompiled_cuda_kernel, :rms_norm, :rope, :scaled_dot_product_attention
+    end
+
+    module Distributed
+      extend Namespace
+      Group = Core::Group if MLX.native_available?
+      forward :all_gather, :all_max, :all_min, :all_sum, :init, :recv, :recv_like, :send,
+              :sum_scatter, is_available: :distributed_is_available
+    end
+
+    module Metal
+      extend Namespace
+      forward :clear_cache, :get_active_memory, :get_cache_memory, :get_peak_memory,
+              :reset_peak_memory, :set_cache_limit, :set_memory_limit, :set_wired_limit,
+              device_info: :metal_device_info, is_available: :metal_is_available,
+              is_nax_available: :metal_is_nax_available, start_capture: :metal_start_capture,
+              stop_capture: :metal_stop_capture
+    end
+
+    module Cuda
+      extend Namespace
+      forward get_arch_list: :cuda_get_arch_list, is_available: :cuda_is_available
+    end
+
+    module Random
+      extend Namespace
+      forward :seed, :key, :randint, :bernoulli, :truncated_normal, :gumbel, :categorical,
+              :permutation, :multivariate_normal
+
+      def self.split(key, count = 2, num: count, stream: nil)
+        Core.random_split(key, num, stream: stream)
+      end
+
+      def self.uniform(min = 0, max = 1, low: min, high: max, shape: [], dtype: nil, key: nil, stream: nil)
+        Core.uniform(shape, low, high, dtype, key, stream: stream)
+      end
+
+      %i[normal laplace].each do |name|
+        define_singleton_method(name) do |dims = [], shape: dims, dtype: nil, loc: nil, scale: nil, key: nil, stream: nil|
+          Core.public_send(name, shape, loc, scale, dtype, key, stream: stream)
+        end
+      end
+
+      def self.state
+        thread = Thread.current
+        thread.thread_variable_get(:mlx_random_state) ||
+          thread.thread_variable_set(:mlx_random_state, [Core.key(::Random.new_seed % (1 << 64))])
+      end
+
+      def self.next_key
+        next_state, key = Core.random_split(state.first)
+        state[0] = next_state
+        key
+      end
+    end
+
+    module Operations
+      def metal_kernel(*args, compile_options: nil, **options)
+        if compile_options
+          raise TypeError, "compile_options must be a Hash" unless compile_options.is_a?(Hash)
+
+          compile_options = compile_options.transform_keys(&:to_sym)
+          unknown = compile_options.keys - [:math_mode]
+          raise ArgumentError, "unknown Metal compile options: #{unknown}" unless unknown.empty?
+        end
+        values = kernel_arguments(args, options, header: "", ensure_row_contiguous: true, atomic_outputs: false)
+        super(*values, compile_options&.fetch(:math_mode, nil))
+      end
+
+      def cuda_kernel(*args, **options)
+        super(*kernel_arguments(args, options, header: "", ensure_row_contiguous: true, shared_memory: 0))
+      end
+
+      def precompiled_cuda_kernel(*args, **options)
+        fields = %i[name compiled_source inputs output_shapes output_dtypes scalars grid threadgroup]
+        super(*kernel_arguments(args, options, fields, shared_memory: 0, init_value: nil,
+                               ensure_row_contiguous: false, stream: nil))
+      end
+
+      def kernel_arguments(args, options, required = %i[name input_names output_names source], **defaults)
+        names = required + defaults.keys
+        raise ArgumentError, "too many kernel arguments" if args.length > names.length
+
+        values = names.drop(args.length).map do |key|
+          options.key?(key) ? options.delete(key) : defaults.fetch(key) { raise ArgumentError, "missing #{key}" }
+        end
+        raise ArgumentError, "unexpected kernel options: #{options.keys}" unless options.empty?
+
+        args + values
+      end
+      private :kernel_arguments
+
+      operation :init, 0, strict: false, backend: "any", all_gather_factory: nil
+      operation :distributed_is_available, 0, backend: nil
+      %i[all_gather all_max all_min all_sum sum_scatter].each do |name|
+        operation name, 1, group: nil, stream: nil
+      end
+      %i[send recv_like].each { |name| operation name, 2, group: nil, stream: nil }
+      operation :recv, 3, group: nil, stream: nil
+      %i[fftshift ifftshift].each { |name| operation name, 1, axes: nil, stream: nil }
+      %i[qr inv pinv lu lu_factor eig eigvals].each { |name| operation name, 1, stream: nil }
+      %i[tri_inv cholesky cholesky_inv].each { |name| operation name, 1, upper: false, stream: nil }
+      %i[eigh eigvalsh].each { |name| operation name, 1, uplo: "L", stream: nil }
+      operation :solve, 2, stream: nil
+      operation :solve_triangular, 2, upper: false, stream: nil
+      operation :cross, 2, axis: -1, stream: nil
+      operation :svd, 1, compute_uv: true, stream: nil
+
+      def seed(value)
+        super(value)
+        Random.state[0] = key(value)
+        nil
+      end
+      alias random_seed seed
+
+      def random_split(key, count = nil, num: count, stream: nil)
+        return self.stream(stream) { super(key, num) } if stream
+
+        super(key, num)
+      end
+
+      def random_uniform(*args, **opts)
+        uniform(*args, **opts)
+      end
+
+      def self.distribution(name, required, **defaults)
+        define_method(name) do |*args, stream: nil, **options|
+          if name == :categorical && options.key?(:num_samples)
+            raise ArgumentError, "specify only one of shape and num_samples" if options[:shape]
+
+            options[:shape] = options.delete(:num_samples)
+          end
+          keys = defaults.keys
+          unless args.size.between?(required, required + keys.size)
+            raise ArgumentError, "invalid argument count for #{name}"
+          end
+          remaining = keys.drop(args.size - required)
+          unknown = options.keys - remaining
+          raise ArgumentError, "invalid or duplicate keywords: #{unknown}" unless unknown.empty?
+
+          args.concat(remaining.map { |k| options.fetch(k, defaults[k]) })
+          args[-1] ||= Random.next_key
+          stream ? self.stream(stream) { super(*args) } : super(*args)
+        end
+      end
+
+      distribution :uniform, 0, shape: [], low: nil, high: nil, dtype: nil, key: nil
+      %i[normal laplace].each { |name| distribution name, 0, shape: [], loc: nil, scale: nil, dtype: nil, key: nil }
+      distribution :randint, 2, shape: [], dtype: nil, key: nil
+      distribution :bernoulli, 0, p: 0.5, shape: nil, key: nil
+      distribution :truncated_normal, 2, shape: nil, dtype: nil, key: nil
+      distribution :gumbel, 0, shape: [], dtype: nil, key: nil
+      distribution :categorical, 1, axis: -1, shape: nil, key: nil
+      distribution :permutation, 1, axis: 0, key: nil
+      distribution :multivariate_normal, 2, shape: [], dtype: nil, key: nil
+    end
+  end
+end

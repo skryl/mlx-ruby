@@ -326,7 +326,7 @@ module MLX
         if @alpha < 0.0
           raise ArgumentError, "RMSprop alpha should be >=0, #{@alpha} was provided instead"
         end
-        if @eps < 0.0
+        if @eps <= 0.0
           raise ArgumentError, "RMSprop epsilon should be >0, #{@eps} was provided instead"
         end
       end
@@ -357,7 +357,7 @@ module MLX
       def initialize(learning_rate: 1e-3, eps: 1e-8)
         super(learning_rate: learning_rate)
         @eps = eps
-        if @eps < 0.0
+        if @eps <= 0.0
           raise ArgumentError, "Adagrad epsilon should be >0, #{@eps} was provided instead"
         end
       end
@@ -390,7 +390,7 @@ module MLX
         if @rho < 0.0
           raise ArgumentError, "AdaDelta rho should be >=0, #{@rho} was provided instead"
         end
-        if @eps < 0.0
+        if @eps <= 0.0
           raise ArgumentError, "AdaDelta epsilon should be >0, #{@eps} was provided instead"
         end
       end
@@ -434,6 +434,11 @@ module MLX
 
       def initialize(learning_rate: 1e-3, betas: [0.9, 0.999], eps: 1e-8, bias_correction: false)
         super(learning_rate: learning_rate)
+        unless betas.size == 2 && betas.all? { |beta| beta >= 0 && beta < 1 }
+          raise ArgumentError, "expected two beta values in [0, 1)"
+        end
+        raise ArgumentError, "epsilon must be nonnegative" unless eps >= 0
+
         @betas = betas
         @eps = eps
         @bias_correction = bias_correction
@@ -531,6 +536,9 @@ module MLX
 
       def initialize(learning_rate: 1e-3, betas: [0.9, 0.99], weight_decay: 0.0)
         super(learning_rate: learning_rate)
+        unless betas.size == 2 && betas.all? { |beta| beta >= 0 && beta < 1 }
+          raise ArgumentError, "expected two beta values in [0, 1)"
+        end
         @betas = betas
         @weight_decay = weight_decay
       end
@@ -785,6 +793,8 @@ module MLX
     end
 
     def self.clip_grad_norm(grads, max_norm)
+      raise ArgumentError, "max_norm must be nonnegative" if max_norm.negative?
+
       norm_squared = MLX::Utils.tree_reduce(
         lambda do |acc, grad|
           MLX::Core.add(acc, MLX::Core.sum(MLX::Core.square(grad)))
