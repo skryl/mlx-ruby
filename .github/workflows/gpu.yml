@@ -67,7 +67,8 @@ jobs:
         env:
           MLX_DEFAULT_DEVICE: gpu
         run: |
-          bundle exec ruby -rmlx -e '
+          bundle exec ruby -e '
+            require "mlx"
             m = MLX::Core
             abort "MLX GPU unavailable" unless m.is_available(m.gpu) && m.default_device == m.gpu
             p m.device_info(m.gpu)
