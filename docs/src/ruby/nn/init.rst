@@ -48,3 +48,5 @@ distribution, you can do:
    glorot_uniform
    he_normal
    he_uniform
+   orthogonal
+   sparse

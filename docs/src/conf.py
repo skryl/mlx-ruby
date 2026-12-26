@@ -1,6 +1,10 @@
 # -*- coding: utf-8 -*-
 
-release = "1.0.0"
+import re
+from pathlib import Path
+
+version_file = Path(__file__).resolve().parents[2] / "lib" / "mlx" / "version.rb"
+release = re.search(r'VERSION = "([^"]+)"', version_file.read_text()).group(1)
 autodoc_mock_imports = ["mlx", "mlx.core"]
 
 
@@ -57,7 +61,7 @@ html_theme = "sphinx_book_theme"
 
 html_theme_options = {
     "show_toc_level": 2,
-    "repository_url": "https://github.com/ml-explore/mlx",
+    "repository_url": "https://github.com/skryl/mlx-ruby",
     "use_repository_button": True,
     "navigation_with_keys": False,
     "logo": {
@@ -73,7 +77,18 @@ html_favicon = html_theme_options["logo"]["image_light"]
 htmlhelp_basename = "mlx_doc"
 
 
+def format_native_signatures(app, what, name, obj, options, lines):
+    # Nanobind includes the signature in its docstring. The argument
+    # separator * and variadic arguments are literal code in these lines.
+    if not name.startswith("mlx.core."):
+        return
+    for i, line in enumerate(lines):
+        if re.fullmatch(r"\w+\(.*\)(?: -> .+)?", line):
+            lines[i] = f"``{line}``"
+
+
 def setup(app):
+    app.connect("autodoc-process-docstring", format_native_signatures, priority=300)
     from sphinx.util import inspect
 
     wrapped_isfunc = inspect.isfunction

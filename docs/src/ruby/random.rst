@@ -3,46 +3,52 @@
 Random
 ======
 
-Random sampling in MLX Ruby is exposed through core functions:
-``random_seed``, ``random_split``, and ``random_uniform``.
-
-For example, you can generate random numbers with:
-
-.. code-block:: ruby
-
-  require "mlx"
-  mx = MLX::Core
-
-  3.times do
-    puts mx.random_uniform([1], 0.0, 1.0, mx.float32).item
-  end
-
-which will print a sequence of unique pseudo random numbers. Alternatively you
-can explicitly set the key:
+Use ``MLX::Core::Random`` to draw samples. Calls without a key advance
+the current thread's implicit state. Resetting the seed reproduces the
+same sequence.
 
 .. code-block:: ruby
 
-  require "mlx"
-  mx = MLX::Core
+   require "mlx"
+   random = MLX::Core::Random
+   random.seed(7)
+   first = random.uniform(shape: [3])
+   second = random.uniform(shape: [3])
+   random.seed(7)
+   raise unless MLX::Core.array_equal(first, random.uniform(shape: [3]))
+   raise if MLX::Core.array_equal(first, second)
 
-  mx.random_seed(0)
-  key = mx.array([0, 0], mx.uint32)
-  k1, k2 = mx.random_split(key)
+An explicit key leaves the implicit state unchanged. Reusing the key
+reproduces a sample. Split it to get independent keys.
 
-  3.times do
-    puts mx.random_uniform([1], 0.0, 1.0, mx.float32).item
-  end
+.. code-block:: ruby
 
-which will yield the same pseudo random number at each iteration.
+   require "mlx"
+   random = MLX::Core::Random
+   key = random.key(42)
+   samples = 2.times.map { random.normal([4], key: key) }
+   raise unless MLX::Core.array_equal(*samples)
+   keys = random.split(key, num: 3)
+   raise unless keys.shape == [3, 2]
 
-Following `JAX's PRNG design <https://jax.readthedocs.io/en/latest/jep/263-prng.html>`_
-we use a splittable version of Threefry, which is a counter-based PRNG.
+When compiling a sampler with implicit keys, include
+``random.state`` in both ``inputs:`` and ``outputs:``.
 
-.. currentmodule:: mlx.core
+.. currentmodule:: mlx.core.random
 
-.. autosummary:: 
-  :toctree: _autosummary
+.. autosummary::
+   :toctree: _autosummary
 
-   random_seed
-   random_split
-   random_uniform
+   bernoulli
+   categorical
+   gumbel
+   key
+   laplace
+   multivariate_normal
+   normal
+   permutation
+   randint
+   seed
+   split
+   truncated_normal
+   uniform

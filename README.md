@@ -32,8 +32,7 @@ This repository packages:
 - Neural-network layers, losses, initialization, and optimizers.
 - Ruby DSL model/training primitives (`train_step`, trainer, checkpoints,
   data pipelines, experiments).
-- Device-aware execution (`cpu`/`gpu`, including Metal-backed GPU on Apple
-  silicon when available).
+- CPU, Metal on Apple silicon, and CUDA on supported Linux hosts.
 - Graph IR validation, ONNX export, and WebGPU browser harness generation.
 - Extensive parity testing (op-level, model fixture, browser harness, and
   examples-submodule coverage).
@@ -45,7 +44,17 @@ The Python reference package in `requirements.txt` uses the same version.
 Python is optional for core array and NN operations.
 
 - Array operations accept Ruby keywords such as `axis:`, `keepdims:`, `dtype:`
-  and `stream:`. The existing positional forms remain available.
+  and `stream:`. Existing positional forms remain available. Python submodules
+  map to Ruby constants such as `MLX::Core::FFT`, `MLX::Core::Linalg`,
+  `MLX::Core::Fast` and `MLX::Core::Random`.
+- `allclose` and `array_equal` return Ruby booleans by default. Use
+  `as_array: true` to keep the scalar result in a lazy or compiled graph.
+- Supply an explicit `key:` to reproduce a random sample. Without a key,
+  sampling advances `MLX::Core::Random.state`. Include this state in both
+  `inputs:` and `outputs:` when compiling a function that draws new samples.
+- Trees can contain arrays, hashes, modules, and Ruby `Struct` or `Data`
+  records. Transforms preserve the record type. For mutable captured state,
+  use a hash, array, module or mutable struct.
 - `sort` and `argsort` now sort along the last axis by default. Use
   `axis: nil` to flatten across all dimensions first.
 - `arange` with integer arguments defaults to `int32`. Supply a floating
@@ -53,6 +62,10 @@ Python is optional for core array and NN operations.
 - GGUF and safetensors support are built by default. Set `MLX_BUILD_GGUF=OFF`
   during installation to omit GGUF. The build applies a compatibility patch
   to a private copy of the pinned ONNX adapter.
+- NPY, NPZ and safetensors accept file paths or binary IO. Pass `format:`
+  when loading an IO with no filename. NPZ uses Python 3's standard
+  `zipfile` module. GGUF takes a file path. Ruby `Marshal` round trips also
+  preserve an array's shape, dtype and bytes.
 - On supported Linux hosts, pass `MLX_BUILD_CUDA=ON` when building with the
   CUDA toolkit. Use `MLX_DEFAULT_DEVICE=gpu` to select an available GPU.
   The Ruby default is CPU. Availability depends on the MLX backend and host.
@@ -136,6 +149,37 @@ gem "mlx", path: "/absolute/path/to/mlx-ruby"
 ```bash
 bundle exec ruby -e 'require "mlx"; puts MLX::VERSION; puts "native=#{MLX.native_available?}"'
 ```
+
+### Array buffers and native extensions
+
+```ruby
+require "mlx"
+
+mx = MLX::Core
+x = mx.arange(6).reshape(2, 3).T
+values = x.to_buffer { |buffer| buffer.get_string.unpack("l*") }
+# => [0, 3, 1, 4, 2, 5]
+```
+
+The block receives a read-only `IO::Buffer` and releases it on exit. Strided
+views are packed in logical order. Use `writable: true` for copy-on-write
+access. Earlier computations keep their original values. Ruby may print
+an experimental API warning for `IO::Buffer`.
+
+Run `mlx --version` to check the installed version or `mlx --cmake-dir`
+to locate `MLXConfig.cmake`. `MLX::Extension::CMakeBuild` configures CMake
+with the bundled MLX library and Ruby headers. `MLX::Extension::BuildExtension`
+also supports Metal libraries and optional RBS generation with the `rbs` gem.
+
+For an operation that participates in MLX transformations, include
+`<mlx_ruby/array.hpp>` and use `mlx_ruby::unwrap_array` and
+`mlx_ruby::wrap_array`. The [C++ example](examples/extensions/axpby)
+demonstrates passing lazy arrays across the extension boundary.
+
+For DLPack interop, load `mlx` before the consumer extension, add
+`MLX_RUBY_INCLUDE_DIR` to the target's include directories, and include
+`<mlx_ruby/dlpack.h>`. The [C API](ext/mlx/include/mlx_ruby/dlpack.h)
+documents ownership and thread requirements for legacy and versioned tensors.
 
 ### Distributed commands
 
@@ -325,13 +369,9 @@ puts "nanogpt_loss=#{loss.item}"
 
 ## Device selection
 
-Default device selection runs during `require "mlx"`:
-
-- `MLX_DEFAULT_DEVICE=cpu|gpu|metal`
-- fallback: `DEVICE=cpu|gpu|metal`
-
-On systems without Metal-backed GPU support, `gpu`/`metal` requests fall back
-to CPU.
+During `require "mlx"`, the gem checks `MLX_DEFAULT_DEVICE` and then
+`DEVICE`. Both accept `cpu`, `gpu`, `metal` or `cuda`. Use `gpu` to select
+any available GPU. Requests for an unavailable backend fall back to CPU.
 
 Example:
 
@@ -446,6 +486,20 @@ bundle exec rake clean
 ```bash
 bundle exec rake test
 ```
+
+To compare directly against the pinned Python bindings, use a Python
+environment supported by the MLX wheels. Python 3.12 wheels require
+glibc 2.39 on Linux or macOS 15 or newer on Apple silicon.
+
+```bash
+python3 -m pip install -r requirements.txt
+MLX_TEST_REQUIRE_PYTHON=1 bundle exec ruby -Ilib:test test/core/python_parity_test.rb
+```
+
+The comparison checks the public names in each namespace and runs the same
+operations, layers and training steps on both CPU backends. Set `PYTHON`
+to choose an interpreter. Without `MLX_TEST_REQUIRE_PYTHON=1` these tests
+skip when the Python package is missing.
 
 Test task shortcuts:
 

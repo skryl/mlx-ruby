@@ -8,64 +8,50 @@ Build and Install
 Ruby Installation
 -------------------
 
-MLX is available on RubyGems. All you have to do to use MLX with your own Apple
-silicon computer is
+The gem compiles MLX and the Ruby extension during installation. Use Ruby
+3.3 or newer with development headers, a C++20 compiler, CMake 3.25 or newer,
+``make``, and ``patch``. Install the dependencies for your platform below,
+then run
 
 .. code-block:: shell
 
     gem install mlx
+    mlx --version
+    mlx --cmake-dir
 
-To install from RubyGems your system must meet the following requirements:
+The version command reports the installed gem version. The directory
+contains the matching ``MLXConfig.cmake`` for custom extensions. For a
+version available only on a branch, follow the source build instructions.
 
-- Using an M series chip (Apple silicon)
-- Using a native Ruby >= 3.3
-- macOS >= 14.0
+Apple silicon
+^^^^^^^^^^^^^
 
-.. note::
-    MLX is only available on devices running macOS >= 14.0 and higher.
-
-CUDA
-^^^^
-
-The Ruby gem currently ships with Apple-Silicon native Metal builds only.
-
-This feature is not yet exposed from the Ruby gem.
-
-CPU-only (Linux)
-^^^^^^^^^^^^^^^^
-
-Linux builds are currently not supported by this Ruby release.
-
-Troubleshooting
-^^^^^^^^^^^^^^^
-
-*My OS and Ruby versions are in the required range but RubyGems still does not find
-a matching distribution.*
-
-Probably you are using a non-native Ruby. The output of
+Use native arm64 Ruby on macOS 14 or newer, Xcode 15 or newer and the
+Metal toolchain. Check your Ruby architecture and install the toolchain
+if Xcode did not include it.
 
 .. code-block:: shell
 
-  ruby -e 'puts RbConfig::CONFIG["host_cpu"]'
+    ruby -rrbconfig -e 'puts RbConfig::CONFIG["host_cpu"]'
+    xcodebuild -downloadComponent MetalToolchain
 
-should be ``arm``. If it is ``i386`` (and you have M series machine) then you
-are using a non-native Ruby. Switch your Ruby to a native Ruby. A good
-way to do this is with `Conda <https://stackoverflow.com/q/65415996>`_.
+Linux
+^^^^^
 
+For a CPU build on Ubuntu 24.04, install the following packages.
+
+.. code-block:: shell
+
+    sudo apt-get update
+    sudo apt-get install build-essential cmake patch libopenblas-dev liblapacke-dev
+
+For a CUDA build, first install the CUDA toolkit and cuDNN development
+libraries as described below. Set ``MLX_BUILD_CUDA=ON`` during installation.
+The default device is CPU. Set ``MLX_DEFAULT_DEVICE=gpu`` to select an
+available GPU, or choose ``metal`` or ``cuda`` to request a particular backend.
 
 Build from source
 -----------------
-
-Build Requirements
-^^^^^^^^^^^^^^^^^^
-
-- A C++ compiler with C++20 support (e.g. Clang >= 15.0)
-- `cmake <https://cmake.org/>`_ -- version 3.25 or later, and ``make``
-- Xcode >= 15.0 and macOS SDK >= 14.0
-
-.. note::
-   Ensure your shell environment is native ``arm``, not ``x86`` via Rosetta. If
-   the output of ``uname -p`` is ``x86``, see the :ref:`troubleshooting section <build shell>` below.
 
 Ruby Gem Source Build
 ^^^^^^^^^^^^^^^^^^^^^^
@@ -88,18 +74,13 @@ Then build the gem and install locally:
 
   bundle install
   gem build mlx.gemspec
-  gem install ./mlx-<version>.gem
+  gem install ./mlx-0.33.0.gem
 
 For testing the extension locally during development:
 
 .. code-block:: shell
 
-  bundle exec rake test
-
-Run the tests with:
-
-.. code-block:: shell
-
+  bundle exec rake build
   bundle exec rake test
 
 C++ API
@@ -248,7 +229,7 @@ When building either the Ruby or C++ APIs make sure to pass the cmake flag
 
 .. code-block:: shell
 
-  CMAKE_ARGS="-DMLX_BUILD_CUDA=ON" bundle install
+  MLX_BUILD_CUDA=ON gem install mlx
 
 To build the C++ package run:
 

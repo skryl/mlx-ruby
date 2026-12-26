@@ -14,3 +14,5 @@ Memory Management
   set_cache_limit
   set_wired_limit
   clear_cache
+  get_array_buffer_size
+  get_memory_limit

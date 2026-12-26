@@ -25,3 +25,14 @@ Linear Algebra
     pinv
     solve
     solve_triangular
+    det
+    diagonal
+    matrix_norm
+    slogdet
+    trace
+    vector_norm
+    matmul
+    matrix_transpose
+    outer
+    tensordot
+    vecdot
