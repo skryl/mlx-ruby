@@ -8855,6 +8855,44 @@ static VALUE array_gather(VALUE self, VALUE indices, VALUE axes) {
   });
 }
 
+static VALUE array_slice_reduce(
+    VALUE self,
+    VALUE operation,
+    VALUE update,
+    VALUE starts,
+    VALUE stops,
+    VALUE steps) {
+  return with_mlx_errors([&]() -> VALUE {
+    auto a = array_unwrap(self);
+    auto values = array_unwrap(update);
+    auto start = slice_vector(starts);
+    auto stop = slice_vector(stops);
+    auto strides = slice_vector(steps);
+    auto op = string_from_ruby(operation);
+    if (op == "add" || op == "subtract")
+      return array_wrap(
+          mx::slice_update_add(
+              a,
+              op == "add" ? values : mx::negative(values),
+              start,
+              stop,
+              strides));
+    if (op == "multiply" || op == "divide")
+      return array_wrap(
+          mx::slice_update_prod(
+              a,
+              op == "multiply" ? values : mx::reciprocal(values),
+              start,
+              stop,
+              strides));
+    if (op == "maximum")
+      return array_wrap(mx::slice_update_max(a, values, start, stop, strides));
+    if (op == "minimum")
+      return array_wrap(mx::slice_update_min(a, values, start, stop, strides));
+    throw std::invalid_argument("Unknown slice reduction");
+  });
+}
+
 static VALUE array_scatter(
     VALUE self,
     VALUE indices,
@@ -9062,6 +9100,8 @@ extern "C" void Init_native(void) {
       cArray, "gather_indices", RUBY_METHOD_FUNC(array_gather), 2);
   rb_define_private_method(
       cArray, "scatter_indices", RUBY_METHOD_FUNC(array_scatter), 4);
+  rb_define_private_method(
+      cArray, "slice_reduce", RUBY_METHOD_FUNC(array_slice_reduce), 5);
   rb_define_private_method(
       cArray, "masked_scatter", RUBY_METHOD_FUNC(array_masked_scatter), 2);
   rb_define_private_method(

@@ -24,7 +24,10 @@ module MLX
       def update_at(indices, value, operation)
         if indices.length == 1 && operation == :set
           mask = indices.first
-          mask = Core.array(mask) if mask.is_a?(::Array) && !mask.empty? && mask.flatten.all? { |v| v == true || v == false }
+          if mask.equal?(true) || mask.equal?(false) ||
+              (mask.is_a?(::Array) && !mask.empty? && mask.flatten.all? { |v| v == true || v == false })
+            mask = Core.array(mask)
+          end
           return masked_scatter(mask, value) if mask.is_a?(Array) && mask.dtype == Core.bool_
         end
 
@@ -37,6 +40,7 @@ module MLX
       class Index
         def initialize(array, indices)
           @array = array
+          @whole_array = array.ndim.zero? || (indices.size == 1 && [nil, :ellipsis, :newaxis].include?(indices.first))
           @starts = ::Array.new(array.ndim, 0)
           @stops = array.shape
           @steps = ::Array.new(array.ndim, 1)
@@ -48,6 +52,10 @@ module MLX
           @sliced = false
           axis = 0
           expand_ellipsis(indices).each do |index|
+            if !index.is_a?(Array) && index.respond_to?(:__index__)
+              index = index.__index__
+              raise TypeError, "__index__ must return an integer" unless index.is_a?(Integer)
+            end
             if index.nil? || index == :newaxis
               @basic_shape << 1
               next
@@ -88,12 +96,24 @@ module MLX
         end
 
         def update(value, operation)
-          return @array if @shape.include?(0)
+          return @array.dup if @shape.include?(0)
 
-          values = Core.broadcast_to(Core.array(value, @array.dtype), @shape)
+          values = Core.array(value, @array.dtype)
+          # Python accepts redundant leading singletons on the right hand
+          # side of an assignment. Preserve every dimension of the target.
+          if values.ndim > @shape.size
+            dims = values.shape
+            dims.shift while dims.size > @shape.size && dims.first == 1
+            values = values.reshape(dims)
+          end
+          values = Core.broadcast_to(values, @shape)
           if @tensors.empty?
             updated = values.reshape(@view.shape)
-            updated = Core.public_send(operation, @view, updated) unless operation == :set
+            if operation != :set
+              return Core.public_send(operation, @view, updated) if @whole_array
+
+              return @array.__send__(:slice_reduce, operation, updated, @starts, @stops, @steps)
+            end
           else
             sizes = @view.shape
             @axes.each { |axis| sizes[axis] = 1 }
