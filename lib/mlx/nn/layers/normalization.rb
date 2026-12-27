@@ -51,6 +51,12 @@ module MLX
     end
 
     class RMSNorm < Module
+      include WeightReader
+
+      def eps
+        @state.fetch("eps", @eps)
+      end
+
       def initialize(dims, eps: 1e-5)
         super()
         self.weight = MLX::Core.ones([dims], MLX::Core.float32)

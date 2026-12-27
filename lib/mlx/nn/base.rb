@@ -19,6 +19,28 @@ module MLX
       READ_ONLY_WRITERS = %i[state= training= _no_grad=].freeze
       private_constant :READ_ONLY_WRITERS
 
+      # These parameters are present on every ordinary projection. Read the
+      # live hash so replacement via load_weights, []= or update is visible.
+      # Preserve dynamic attribute lookup for non-tensor values.
+      module WeightReader
+        def weight
+          @state.fetch("weight") { super }
+        end
+      end
+
+      module QuantizedReaders
+        include WeightReader
+
+        def scales
+          @state.fetch("scales") { super }
+        end
+
+        def biases
+          @state.fetch("biases") { super }
+        end
+      end
+      private_constant :WeightReader, :QuantizedReaders
+
       # Python's Module is a dict. Keep Ruby's live state hash, and expose
       # the same filters both on the class and on individual layers.
       module Filters

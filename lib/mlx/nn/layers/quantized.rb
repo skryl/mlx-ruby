@@ -71,6 +71,8 @@ module MLX
     end
 
     class QuantizedEmbedding < Module
+      include QuantizedReaders
+
       attr_reader :group_size, :bits, :mode, :num_embeddings, :dims
 
       def initialize(num_embeddings, dims, group_size: nil, bits: nil, mode: "affine")
@@ -113,6 +115,8 @@ module MLX
     end
 
     class QuantizedLinear < Module
+      include QuantizedReaders
+
       attr_reader :group_size, :bits, :mode
 
       def initialize(input_dims, output_dims, bias: true, group_size: nil, bits: nil, mode: "affine")

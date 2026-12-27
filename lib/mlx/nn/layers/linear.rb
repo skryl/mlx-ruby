@@ -16,6 +16,8 @@ module MLX
     end
 
     class Linear < Module
+      include WeightReader
+
       def initialize(input_dims, output_dims, bias: true)
         super()
         scale = Math.sqrt(1.0 / input_dims)

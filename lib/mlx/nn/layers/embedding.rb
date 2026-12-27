@@ -3,6 +3,8 @@
 module MLX
   module NN
     class Embedding < Module
+      include WeightReader
+
       def initialize(num_embeddings, dims)
         super()
         scale = Math.sqrt(1.0 / dims)
