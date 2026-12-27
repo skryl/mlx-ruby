@@ -3,6 +3,8 @@
 module MLX
   module NN
     class RoPE < Module
+      attr_reader :dims, :traditional, :base, :scale
+
       def initialize(dims, traditional: false, base: 10_000.0, scale: 1.0, freqs: nil, partial_rotary_factor: nil)
         super()
         raise ArgumentError, "RoPE dims must be even" unless dims.even?
@@ -27,8 +29,13 @@ module MLX
         @scale = scale
       end
 
+      def freqs
+        state.fetch("freqs", @freqs)
+      end
+
       def call(x, offset: 0)
-        MLX::Core.rope(x, @dims, @traditional, @freqs ? nil : @base, @scale, offset, @freqs)
+        frequencies = freqs
+        MLX::Core.rope(x, @dims, @traditional, frequencies ? nil : @base, @scale, offset, frequencies)
       end
     end
 
