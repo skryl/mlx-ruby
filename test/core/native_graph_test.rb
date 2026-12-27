@@ -19,6 +19,31 @@ class NativeGraphTest < Minitest::Test
     assert_equal 5, x.T.shape_at(0)
   end
 
+  def test_binary_inputs_survive_ruby_conversion_of_the_other_operand
+    [false, true].each do |reverse|
+      input = MLX::Core.array([1.0, 2.0])
+      other = Object.new
+      other.define_singleton_method(:__mlx_array__) do
+        input[0] = 100
+        GC.start
+        MLX::Core.array([3.0, 4.0])
+      end
+      operands = reverse ? [other, input] : [input, other]
+      expected = reverse ? [2.0, 2.0] : [-2.0, -2.0]
+      assert_equal expected, MLX::Core.subtract(*operands).to_a
+      assert_equal [100.0, 2.0], input.to_a
+    end
+  end
+
+  def test_static_slices_accept_negative_indices_and_validate_integer_vectors
+    x = MLX::Core.arange(12).reshape(3, 4)
+    y = MLX::Core.slice(x, [0, -1], [3, -5], [2, -2])
+    assert_equal [[3, 1], [11, 9]], y.to_a
+    assert_raises(TypeError) { MLX::Core.slice(x, [0, "0"], [3, 4]) }
+    assert_raises(TypeError) { x.reshape([1.5, 8]) }
+    assert_raises(RangeError) { x.transpose([1 << 65, 0]) }
+  end
+
   def test_building_lazy_views_and_products_needs_no_temporary_device_buffers
     # Allocator counters are process-wide. Exercise both a lone interpreter
     # thread and the path which releases the GVL, outside the test runner.

@@ -758,11 +758,17 @@ static mx::array byte_array_from_ruby(
     const std::optional<mx::Dtype>& dtype,
     VALUE copy);
 
+// Callers that already checked the Ruby class can go straight to the
+// typed data. Keep an owning handle across Ruby callbacks and GVL release.
+static mx::array array_handle(VALUE object) {
+  ArrayWrapper* wrapper = nullptr;
+  TypedData_Get_Struct(object, ArrayWrapper, &array_data_type, wrapper);
+  return wrapper->array;
+}
+
 static mx::array array_from_ruby(VALUE value, const std::optional<mx::Dtype>& dtype) {
   if (rb_obj_is_kind_of(value, cArray)) {
-    ArrayWrapper* wrapper = nullptr;
-    TypedData_Get_Struct(value, ArrayWrapper, &array_data_type, wrapper);
-    return cast_if_needed(wrapper->array, dtype);
+    return cast_if_needed(array_handle(value), dtype);
   }
   if (RB_TYPE_P(value, T_ARRAY)) {
     return tensor_array_from_ruby(value, dtype);
@@ -804,9 +810,7 @@ static mx::array array_unwrap(VALUE object) {
     rb_raise(rb_eTypeError, "expected MLX::Core::Array");
   }
 
-  ArrayWrapper* wrapper = nullptr;
-  TypedData_Get_Struct(object, ArrayWrapper, &array_data_type, wrapper);
-  return wrapper->array;
+  return array_handle(object);
 }
 
 namespace mlx_ruby {
@@ -847,12 +851,16 @@ static mx::array operand_from_ruby(VALUE value, mx::Dtype dtype) {
 
 static std::pair<mx::array, mx::array> binary_operands(VALUE a, VALUE b) {
   if (rb_obj_is_kind_of(a, cArray)) {
-    auto lhs = array_unwrap(a);
-    return {lhs, operand_from_ruby(b, lhs.dtype())};
+    auto lhs = array_handle(a);
+    if (rb_obj_is_kind_of(b, cArray)) {
+      return {std::move(lhs), array_handle(b)};
+    }
+    const auto dtype = lhs.dtype();
+    return {std::move(lhs), operand_from_ruby(b, dtype)};
   }
   if (rb_obj_is_kind_of(b, cArray)) {
-    auto rhs = array_unwrap(b);
-    return {operand_from_ruby(a, rhs.dtype()), rhs};
+    auto rhs = array_handle(b);
+    return {operand_from_ruby(a, rhs.dtype()), std::move(rhs)};
   }
   return {array_from_ruby(a, std::nullopt), array_from_ruby(b, std::nullopt)};
 }
@@ -872,7 +880,7 @@ static mx::Shape shape_from_ruby(VALUE value, bool allow_inferred = false) {
   mx::Shape shape;
   shape.reserve(static_cast<size_t>(len));
   for (long i = 0; i < len; ++i) {
-    VALUE dim = rb_ary_entry(value, i);
+    VALUE dim = RARRAY_AREF(value, i);
     if (!RB_INTEGER_TYPE_P(dim)) {
       rb_raise(rb_eTypeError, "shape dimensions must be integers");
     }
@@ -885,16 +893,17 @@ static mx::Shape shape_from_ruby(VALUE value, bool allow_inferred = false) {
   return shape;
 }
 
-static std::vector<int> int_vector_from_ruby(VALUE value) {
+template <typename Container = std::vector<int>>
+static Container int_vector_from_ruby(VALUE value) {
   if (!RB_TYPE_P(value, T_ARRAY)) {
     rb_raise(rb_eTypeError, "expected Array of integers");
   }
 
   const long len = RARRAY_LEN(value);
-  std::vector<int> out;
+  Container out;
   out.reserve(static_cast<size_t>(len));
   for (long i = 0; i < len; ++i) {
-    VALUE item = rb_ary_entry(value, i);
+    VALUE item = RARRAY_AREF(value, i);
     if (!RB_INTEGER_TYPE_P(item)) {
       rb_raise(rb_eTypeError, "array entries must be integers");
     }
@@ -1092,7 +1101,7 @@ static void collect_arrays_from_tree(VALUE value, std::vector<mx::array>& arrays
 
 static void collect_arrays_from_tree(VALUE value, std::vector<mx::array>& arrays) {
   if (rb_obj_is_kind_of(value, cArray)) {
-    arrays.push_back(array_unwrap(value));
+    arrays.push_back(array_handle(value));
     return;
   }
   // Random.state always refers to the calling thread's key, including
@@ -2663,8 +2672,7 @@ static VALUE core_divmod(VALUE, VALUE a, VALUE b) {
 }
 
 static mx::Shape slice_vector(VALUE value) {
-  auto values = int_vector_from_ruby(value);
-  return mx::Shape(values.begin(), values.end());
+  return int_vector_from_ruby<mx::Shape>(value);
 }
 
 // The general Ruby indexer handles broadcasting, steps, inserted dimensions,
@@ -8039,10 +8047,10 @@ static VALUE core_native_linear(int argc, VALUE* argv, VALUE) {
     }
   }
   return with_mlx_errors([&]() {
-    auto input = array_unwrap(argv[0]);
-    auto weight = mx::transpose(array_unwrap(argv[1]));
+    auto input = array_handle(argv[0]);
+    auto weight = mx::transpose(array_handle(argv[1]));
     if (argc == 3) {
-      return array_wrap(mx::addmm(array_unwrap(argv[2]), input, weight));
+      return array_wrap(mx::addmm(array_handle(argv[2]), input, weight));
     }
     return array_wrap(call_mx_array_without_gvl(
         [&]() { return mx::matmul(input, weight); }));
@@ -8054,7 +8062,7 @@ static VALUE core_native_silu(VALUE, VALUE x) {
     return Qnil;
   }
   return with_mlx_errors([&]() {
-    auto input = array_unwrap(x);
+    auto input = array_handle(x);
     auto sigmoid = mx::sigmoid(input);
     return array_wrap(call_mx_array_without_gvl(
         [&]() { return mx::multiply(input, sigmoid); }));
