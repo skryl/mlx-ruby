@@ -88,7 +88,7 @@ struct Guard {
         return false;
       }
       if (klass == cArray) {
-        const auto current = array_handle(owner);
+        const auto& current = array_reference(owner);
         if (current.id() != tensors[index].id() || current.is_tracer()) {
           return false;
         }
