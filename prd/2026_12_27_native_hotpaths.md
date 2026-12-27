@@ -20,6 +20,22 @@
 - [x] Run the targeted array, stream, GVL, allocator, argument and build
   tests. The initial Linux CPU run passed 67 tests and 1,174 assertions.
 
+## Shape, indexing and layer dispatch
+
+- [x] Use native MLX slice and slice update for rectangular ranges and
+  simple integer reads. Keep tensor, stepped, empty and custom indexing
+  on the general path. Check scalar dimensions, old views, casts,
+  broadcasting, gradients and frozen arrays.
+- [x] Reduce argument and state lookup allocations. Check positional
+  and named inputs, conflicting keywords, explicit streams and live
+  parameter replacement.
+- [x] Read a single shape axis without materializing a Ruby array. Build
+  dense projections and SiLU with the same MLX primitives and retain
+  ordinary dispatch for nonstandard inputs.
+- [x] Run the combined targeted CPU tests on Ruby 4.0.1. All 65 tests
+  and 1,094 assertions passed, including the native projection checks.
+  Another 61 cache, sampling and generation tests passed in Ruby LM.
+
 ## Integration
 
 - [ ] Run the full suite against the integrated extension.

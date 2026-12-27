@@ -5,6 +5,9 @@ module MLX
     # Keep the original positional order, including stream arguments, while
     # accepting named options from the Python API.
     module Operations
+      UNSET = Object.new.freeze
+      private_constant :UNSET
+
       # Preserve a bound method before installing a Ruby signature. Defining
       # these methods directly on Core keeps ordinary Ruby overrides and
       # alias_method working for DSL extensions.
@@ -75,10 +78,34 @@ module MLX
       scoped :allclose, 2, rtol: 1e-5, atol: 1e-8, equal_nan: false, as_array: false
       scoped :isclose, 2, rtol: 1e-5, atol: 1e-8, equal_nan: false
       %i[diag tril triu].each { |name| scoped name, 1, k: 0 }
-      scoped :reshape, 1, shape: nil
+      # These two view operations account for most shape changes in an
+      # attention layer. Give them fixed signatures so that simple views
+      # require no positional array or keyword hash on the Ruby side.
+      if MLX.native_available?
+        reshape = native_method(:reshape)
+        Core.define_singleton_method(:reshape) do |a, dims = UNSET, shape: UNSET, stream: nil|
+          if UNSET.equal?(shape)
+            shape = UNSET.equal?(dims) ? nil : dims
+          elsif !UNSET.equal?(dims)
+            raise ArgumentError, "multiple values for shape"
+          end
+          stream ? self.stream(stream) { reshape.call(a, shape) } : reshape.call(a, shape)
+        end
+
+        %i[transpose permute_dims].each do |name|
+          transpose = native_method(name)
+          Core.define_singleton_method(name) do |a, dims = UNSET, axes: UNSET, stream: nil|
+            if UNSET.equal?(axes)
+              axes = UNSET.equal?(dims) ? nil : dims
+            elsif !UNSET.equal?(dims)
+              raise ArgumentError, "multiple values for axes"
+            end
+            stream ? self.stream(stream) { transpose.call(a, axes) } : transpose.call(a, axes)
+          end
+        end
+      end
       scoped :view, 1, dtype: nil
       scoped :flatten, 1, start_axis: 0, end_axis: -1
-      %i[transpose permute_dims].each { |name| scoped name, 1, axes: nil }
       %i[squeeze expand_dims].each { |name| scoped name, 1, axis: nil }
       scoped :moveaxis, 1, source: nil, destination: nil
       scoped :swapaxes, 1, axis1: nil, axis2: nil
@@ -117,9 +144,6 @@ module MLX
         context = super(file, fun, shapeless, metadata)
         block ? context.with(&block) : context
       end
-
-      UNSET = Object.new.freeze
-      private_constant :UNSET
 
       def arange(*args, start: UNSET, stop: UNSET, step: nil, dtype: nil, stream: nil)
         if args.last.is_a?(Dtype) || args.last.is_a?(String) || args.last.is_a?(Symbol)

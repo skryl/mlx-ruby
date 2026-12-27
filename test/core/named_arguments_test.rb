@@ -6,6 +6,20 @@ require File.join(RUBY_ROOT, "lib", "mlx")
 class NamedArgumentsTest < Minitest::Test
   M = MLX::Core
 
+  def test_view_signatures_preserve_streams_and_keyword_conflicts
+    x = M.arange(12)
+    stream = M.new_stream(M.cpu)
+    a = M.reshape(x, shape: [2, 2, 3], stream: stream)
+    assert_equal [2, 2, 3], a.shape
+    assert_equal [3, 2, 2], M.transpose(a).shape
+    expected = M.transpose(a, [1, 2, 0]).to_a
+    assert_equal expected, M.permute_dims(a, axes: [1, 2, 0], stream: stream).to_a
+    assert_equal expected, a.transpose(1, 2, 0, stream: stream).to_a
+    assert_raises(ArgumentError) { M.reshape(a, [12], shape: [12]) }
+    assert_raises(ArgumentError) { M.transpose(a, nil, axes: [0, 1, 2]) }
+    assert_raises(ArgumentError) { M.permute_dims(a, axes: [0, 1, 2], axis: 0) }
+  end
+
   def test_unflatten_infers_one_dimension
     x = M.arange(6).reshape(2, 3)
     assert_equal [2, 1, 3], M.unflatten(x, -1, [1, -1]).shape
