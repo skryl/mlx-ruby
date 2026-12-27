@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.33.0.1
+
+This Ruby revision keeps the native MLX runtime at 0.33.0. The `mlx --version`
+command and `MLX::VERSION` report the gem version. Use
+`MLX::Core.__version__` for the native runtime version.
+
+- Reuse fixed-shape graphs with live tensor inputs. Check dependencies
+  before replay and preserve normal tracing for differentiation.
+- Reduce allocations for arithmetic, slicing, linear layers and attention.
+  Append to fixed-capacity key and value buffers without extra Ruby views.
+- Speed up rotary embeddings and RMS normalization on CPU. On Linux
+  x86-64, vectorize 4-bit affine and half-precision projections for prompt
+  processing and single-token decoding.
+- Add optional graph fusion for Metal inference. Keep Ruby callbacks
+  valid across heap compaction and release temporary graph inputs after
+  exceptions.
+
 ## 0.33.0
 
 This release targets [MLX 0.33.0](https://github.com/ml-explore/mlx/tree/v0.33.0)

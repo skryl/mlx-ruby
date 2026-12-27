@@ -19,6 +19,28 @@ module MLX
       READ_ONLY_WRITERS = %i[state= training= _no_grad=].freeze
       private_constant :READ_ONLY_WRITERS
 
+      # These parameters are present on every ordinary projection. Read the
+      # live hash so replacement via load_weights, []= or update is visible.
+      # Preserve dynamic attribute lookup for non-tensor values.
+      module WeightReader
+        def weight
+          @state.fetch("weight") { super }
+        end
+      end
+
+      module QuantizedReaders
+        include WeightReader
+
+        def scales
+          @state.fetch("scales") { super }
+        end
+
+        def biases
+          @state.fetch("biases") { super }
+        end
+      end
+      private_constant :WeightReader, :QuantizedReaders
+
       # Python's Module is a dict. Keep Ruby's live state hash, and expose
       # the same filters both on the class and on individual layers.
       module Filters
@@ -318,12 +340,10 @@ module MLX
       def method_missing(name, *args, &block)
         return super if READ_ONLY_WRITERS.include?(name)
 
-        method_name = name.to_s
-        if method_name.match?(/\A[[:alpha:]_]\w*=\z/) && args.size == 1
-          key = method_name[0...-1]
-          return assign_member(key, args.first)
-        end
-
+        # Inference reads a layer's parameters and children many times per
+        # token. Symbol#name returns a frozen string that we can look up in
+        # the live hash without allocating or parsing a writer name.
+        method_name = name.name
         if args.empty? && block.nil?
           return @state[method_name] if @state.key?(method_name)
 
@@ -331,6 +351,8 @@ module MLX
 
           ivar = :"@#{method_name}"
           return instance_variable_get(ivar) if instance_variable_defined?(ivar)
+        elsif args.size == 1 && method_name.match?(/\A[[:alpha:]_]\w*=\z/)
+          return assign_member(method_name[0...-1], args.first)
         end
 
         super

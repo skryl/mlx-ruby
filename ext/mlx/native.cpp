@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <cstdlib>
 #include <exception>
 #include <fstream>
 #include <functional>
@@ -20,6 +21,7 @@
 #include <string>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -51,6 +53,13 @@
 #include "mlx/transforms.h"
 #include "mlx/utils.h"
 #include "mlx/version.h"
+#include "cpu_rotary.hpp"
+#include "cpu_rms_norm.hpp"
+#if defined(__linux__) && defined(__x86_64__)
+#include "cpu_affine4.hpp"
+#include "cpu_projection16.hpp"
+#endif
+#include "graph_replay.hpp"
 
 namespace mx = mlx::core;
 namespace mxfft = mlx::core::fft;
@@ -87,8 +96,49 @@ struct DeviceWrapper {
 
 struct ArrayWrapper {
   mx::array array;
+  ssize_t accounted_bytes = 0;
 
   ArrayWrapper() : array(0.0f) {}
+  explicit ArrayWrapper(mx::array value) : array(std::move(value)) {}
+  ArrayWrapper(const ArrayWrapper&) = delete;
+  ArrayWrapper& operator=(const ArrayWrapper&) = delete;
+
+  // Use Ruby's allocator for the wrapper. Ruby considers pressure from
+  // external allocations when it next allocates memory of its own.
+  static void* operator new(size_t size) { return ruby_xmalloc(size); }
+  static void operator delete(void* ptr) noexcept { ruby_xfree(ptr); }
+
+  void reset_usage() {
+    if (accounted_bytes) {
+      rb_gc_adjust_memory_usage(-std::exchange(accounted_bytes, 0));
+    }
+  }
+  ~ArrayWrapper() { reset_usage(); }
+
+  void replace(mx::array value) {
+    if (accounted_bytes && array.id() != value.id()) {
+      reset_usage();
+    }
+    array = std::move(value);
+  }
+
+  // Leave small tensors to Ruby's normal object-count heuristics.
+  static constexpr size_t memory_threshold = 1 << 20;
+
+  // A single Ruby object can hold a large MLX buffer. Account only for
+  // materialized, uniquely owned data. The same buffer may be accessible
+  // through several views or be much smaller than its broadcast shape.
+  void account_memory() {
+    if (accounted_bytes || !array.is_donatable() ||
+        array.status() == mx::array::Status::unscheduled || array.is_tracer()) {
+      return;
+    }
+    const size_t size = array.data_size() * array.itemsize();
+    if (size >= memory_threshold && size <= std::numeric_limits<ssize_t>::max()) {
+      accounted_bytes = static_cast<ssize_t>(size);
+      rb_gc_adjust_memory_usage(accounted_bytes);
+    }
+  }
 };
 
 struct StreamWrapper {
@@ -154,8 +204,8 @@ static void array_free(void* ptr) {
   delete static_cast<ArrayWrapper*>(ptr);
 }
 
-static size_t array_memsize(const void*) {
-  return sizeof(ArrayWrapper);
+static size_t array_memsize(const void* ptr) {
+  return ptr ? sizeof(ArrayWrapper) + static_cast<const ArrayWrapper*>(ptr)->accounted_bytes : 0;
 }
 
 static const rb_data_type_t array_data_type = {
@@ -214,10 +264,22 @@ static const rb_data_type_t group_data_type = {
     RUBY_TYPED_FREE_IMMEDIATELY,
 };
 
+// Native closures keep the callable's VALUE until the next trace. Marking
+// just the container keeps its entries alive but lets GC.compact move them
+// without updating those C++ captures. Pin each direct reference as well.
+static void mark_function_refs(VALUE refs) {
+  rb_gc_mark(refs);
+  if (RB_TYPE_P(refs, T_ARRAY)) {
+    for (long i = 0; i < RARRAY_LEN(refs); ++i) {
+      rb_gc_mark(RARRAY_AREF(refs, i));
+    }
+  }
+}
+
 static void function_mark(void* ptr) {
   auto* wrapper = static_cast<FunctionWrapper*>(ptr);
   if (wrapper != nullptr) {
-    rb_gc_mark(wrapper->refs);
+    mark_function_refs(wrapper->refs);
   }
 }
 
@@ -240,7 +302,7 @@ static const rb_data_type_t function_data_type = {
 static void function_exporter_mark(void* ptr) {
   auto* wrapper = static_cast<FunctionExporterWrapper*>(ptr);
   if (wrapper != nullptr) {
-    rb_gc_mark(wrapper->refs);
+    mark_function_refs(wrapper->refs);
   }
 }
 
@@ -284,7 +346,7 @@ static const rb_data_type_t kernel_data_type = {
 };
 
 // Forward declarations for helpers with mutually dependent ordering.
-static VALUE array_wrap(const mx::array& array);
+static VALUE array_wrap(mx::array array);
 static mx::array array_unwrap(VALUE object);
 static std::unordered_map<std::string, mx::array> array_map_from_ruby_hash(VALUE value);
 
@@ -756,11 +818,21 @@ static mx::array byte_array_from_ruby(
     const std::optional<mx::Dtype>& dtype,
     VALUE copy);
 
+// Borrow the typed data only for immediate use under the GVL. Take an
+// owning handle before calling Ruby or releasing the GVL.
+static const mx::array& array_reference(VALUE object) {
+  ArrayWrapper* wrapper = nullptr;
+  TypedData_Get_Struct(object, ArrayWrapper, &array_data_type, wrapper);
+  return wrapper->array;
+}
+
+static mx::array array_handle(VALUE object) {
+  return array_reference(object);
+}
+
 static mx::array array_from_ruby(VALUE value, const std::optional<mx::Dtype>& dtype) {
   if (rb_obj_is_kind_of(value, cArray)) {
-    ArrayWrapper* wrapper = nullptr;
-    TypedData_Get_Struct(value, ArrayWrapper, &array_data_type, wrapper);
-    return cast_if_needed(wrapper->array, dtype);
+    return cast_if_needed(array_handle(value), dtype);
   }
   if (RB_TYPE_P(value, T_ARRAY)) {
     return tensor_array_from_ruby(value, dtype);
@@ -790,9 +862,10 @@ static mx::array array_from_ruby(VALUE value, const std::optional<mx::Dtype>& dt
   return scalar_array_from_ruby(value, dtype);
 }
 
-static VALUE array_wrap(const mx::array& array) {
-  auto* wrapper = new ArrayWrapper();
-  wrapper->array = array;
+static VALUE array_wrap(mx::array array) {
+  // Most wrappers come from operations on a lazy graph. Initializing them
+  // with a throwaway scalar allocates an MLX buffer even for a simple view.
+  auto* wrapper = new ArrayWrapper(std::move(array));
   return TypedData_Wrap_Struct(cArray, &array_data_type, wrapper);
 }
 
@@ -801,9 +874,7 @@ static mx::array array_unwrap(VALUE object) {
     rb_raise(rb_eTypeError, "expected MLX::Core::Array");
   }
 
-  ArrayWrapper* wrapper = nullptr;
-  TypedData_Get_Struct(object, ArrayWrapper, &array_data_type, wrapper);
-  return wrapper->array;
+  return array_handle(object);
 }
 
 namespace mlx_ruby {
@@ -844,12 +915,16 @@ static mx::array operand_from_ruby(VALUE value, mx::Dtype dtype) {
 
 static std::pair<mx::array, mx::array> binary_operands(VALUE a, VALUE b) {
   if (rb_obj_is_kind_of(a, cArray)) {
-    auto lhs = array_unwrap(a);
-    return {lhs, operand_from_ruby(b, lhs.dtype())};
+    auto lhs = array_handle(a);
+    if (rb_obj_is_kind_of(b, cArray)) {
+      return {std::move(lhs), array_handle(b)};
+    }
+    const auto dtype = lhs.dtype();
+    return {std::move(lhs), operand_from_ruby(b, dtype)};
   }
   if (rb_obj_is_kind_of(b, cArray)) {
-    auto rhs = array_unwrap(b);
-    return {operand_from_ruby(a, rhs.dtype()), rhs};
+    auto rhs = array_handle(b);
+    return {operand_from_ruby(a, rhs.dtype()), std::move(rhs)};
   }
   return {array_from_ruby(a, std::nullopt), array_from_ruby(b, std::nullopt)};
 }
@@ -869,7 +944,7 @@ static mx::Shape shape_from_ruby(VALUE value, bool allow_inferred = false) {
   mx::Shape shape;
   shape.reserve(static_cast<size_t>(len));
   for (long i = 0; i < len; ++i) {
-    VALUE dim = rb_ary_entry(value, i);
+    VALUE dim = RARRAY_AREF(value, i);
     if (!RB_INTEGER_TYPE_P(dim)) {
       rb_raise(rb_eTypeError, "shape dimensions must be integers");
     }
@@ -882,16 +957,17 @@ static mx::Shape shape_from_ruby(VALUE value, bool allow_inferred = false) {
   return shape;
 }
 
-static std::vector<int> int_vector_from_ruby(VALUE value) {
+template <typename Container = std::vector<int>>
+static Container int_vector_from_ruby(VALUE value) {
   if (!RB_TYPE_P(value, T_ARRAY)) {
     rb_raise(rb_eTypeError, "expected Array of integers");
   }
 
   const long len = RARRAY_LEN(value);
-  std::vector<int> out;
+  Container out;
   out.reserve(static_cast<size_t>(len));
   for (long i = 0; i < len; ++i) {
-    VALUE item = rb_ary_entry(value, i);
+    VALUE item = RARRAY_AREF(value, i);
     if (!RB_INTEGER_TYPE_P(item)) {
       rb_raise(rb_eTypeError, "array entries must be integers");
     }
@@ -1081,15 +1157,20 @@ static std::vector<mx::array> array_sequence_from_ruby(VALUE value, bool* was_sc
   return {};
 }
 
-struct ArrayCollector {
-  std::vector<mx::array>* arrays;
-};
-
-static void collect_arrays_from_tree(VALUE value, std::vector<mx::array>& arrays);
-
-static void collect_arrays_from_tree(VALUE value, std::vector<mx::array>& arrays) {
+static void collect_arrays_from_tree(
+    VALUE value,
+    std::vector<mx::array>& arrays,
+    VALUE* owners = nullptr) {
   if (rb_obj_is_kind_of(value, cArray)) {
-    arrays.push_back(array_unwrap(value));
+    arrays.push_back(array_handle(value));
+    if (owners && arrays.back().nbytes() >= ArrayWrapper::memory_threshold) {
+      // A nested container can change while eval runs without the GVL.
+      // Keep the actual Ruby owners alive and visit only those on return.
+      if (NIL_P(*owners)) {
+        *owners = rb_ary_new();
+      }
+      rb_ary_push(*owners, value);
+    }
     return;
   }
   // Random.state always refers to the calling thread's key, including
@@ -1120,12 +1201,13 @@ static void collect_arrays_from_tree(VALUE value, std::vector<mx::array>& arrays
   if (RB_TYPE_P(value, T_ARRAY)) {
     const long len = RARRAY_LEN(value);
     for (long i = 0; i < len; ++i) {
-      collect_arrays_from_tree(rb_ary_entry(value, i), arrays);
+      collect_arrays_from_tree(rb_ary_entry(value, i), arrays, owners);
     }
     return;
   }
   if (RB_TYPE_P(value, T_HASH)) {
     VALUE keys = rb_funcall(value, cached_intern_id("keys"), 0);
+    Check_Type(keys, T_ARRAY);
     const long len = RARRAY_LEN(keys);
     for (long i = 0; i < len; ++i) {
       VALUE key = rb_ary_entry(keys, i);
@@ -1133,18 +1215,18 @@ static void collect_arrays_from_tree(VALUE value, std::vector<mx::array>& arrays
       if (hash_value == Qundef) {
         continue;
       }
-      collect_arrays_from_tree(hash_value, arrays);
+      collect_arrays_from_tree(hash_value, arrays, owners);
     }
   }
 }
 
-static std::unordered_map<std::string, mx::array> array_map_from_ruby_hash(VALUE value) {
+static void append_array_map(VALUE value, std::unordered_map<std::string, mx::array>& out) {
   if (!RB_TYPE_P(value, T_HASH)) {
     rb_raise(rb_eTypeError, "expected Hash mapping String/Symbol keys to MLX::Core::Array");
   }
   VALUE keys = rb_funcall(value, cached_intern_id("keys"), 0);
+  Check_Type(keys, T_ARRAY);
   const long len = RARRAY_LEN(keys);
-  std::unordered_map<std::string, mx::array> out;
   out.reserve(static_cast<size_t>(len));
   for (long i = 0; i < len; ++i) {
     VALUE key = rb_ary_entry(keys, i);
@@ -1152,9 +1234,17 @@ static std::unordered_map<std::string, mx::array> array_map_from_ruby_hash(VALUE
     if (hash_value == Qundef) {
       continue;
     }
-    std::string ruby_key = string_from_ruby(key);
-    out.insert_or_assign(ruby_key, array_unwrap(hash_value));
+    VALUE text = rb_obj_as_string(key);
+    const char* name = StringValueCStr(text);
+    auto tensor = array_unwrap(hash_value);
+    out.insert_or_assign(name, std::move(tensor));
+    RB_GC_GUARD(text);
   }
+}
+
+static std::unordered_map<std::string, mx::array> array_map_from_ruby_hash(VALUE value) {
+  std::unordered_map<std::string, mx::array> out;
+  append_array_map(value, out);
   return out;
 }
 
@@ -1362,11 +1452,82 @@ static VALUE function_alloc(VALUE klass) {
   return TypedData_Wrap_Struct(klass, &function_data_type, wrapper);
 }
 
-static VALUE ruby_from_array_vector_auto(const std::vector<mx::array>& arrays) {
-  if (arrays.size() == 1) {
-    return array_wrap(arrays.at(0));
+// Ruby raises with a non-local jump. Protect conversions that can invoke
+// user code so the C++ argument lists release earlier tensors first.
+struct FunctionArgumentJump {
+  int state;
+};
+
+template <typename Convert>
+static void convert_function_argument(Convert convert) {
+  struct Conversion {
+    Convert work;
+    std::exception_ptr error;
+  } conversion{std::move(convert), nullptr};
+  auto perform = [](VALUE ptr) -> VALUE {
+    auto& call = *reinterpret_cast<Conversion*>(ptr);
+    try {
+      call.work();
+    } catch (...) {
+      call.error = std::current_exception();
+    }
+    return Qnil;
+  };
+  int state = 0;
+  rb_protect(perform, reinterpret_cast<VALUE>(&conversion), &state);
+  if (state) {
+    throw FunctionArgumentJump{state};
   }
-  return ruby_array_of_arrays(arrays);
+  if (conversion.error) {
+    std::rethrow_exception(conversion.error);
+  }
+}
+
+// Traversing user-defined state or deconstruct methods can raise or throw.
+// Unwind the native handles before resuming the Ruby control flow.
+static mx::Args arrays_from_trees(int argc, const VALUE* argv, VALUE* owners = nullptr) {
+  int state;
+  try {
+    mx::Args arrays;
+    arrays.reserve(static_cast<size_t>(argc));
+    convert_function_argument([&] {
+      for (int i = 0; i < argc; ++i) {
+        collect_arrays_from_tree(argv[i], arrays, owners);
+      }
+    });
+    return arrays;
+  } catch (const FunctionArgumentJump& jump) {
+    state = jump.state;
+  }
+  rb_jump_tag(state);
+}
+
+static mx::Args function_inputs(int argc, VALUE* argv) {
+  mx::Args inputs;
+  inputs.reserve(static_cast<size_t>(argc));
+  for (int i = 0; i < argc; ++i) {
+    if (rb_class_of(argv[i]) == cArray) {
+      inputs.push_back(array_reference(argv[i]));
+    } else {
+      convert_function_argument([&] {
+        inputs.push_back(array_from_ruby(argv[i], std::nullopt));
+      });
+    }
+  }
+  return inputs;
+}
+
+static VALUE function_outputs(mx::Args&& arrays, bool always_array = false) {
+  // These are local return values. Transfer each MLX handle directly
+  // to its Ruby wrapper, leaving borrowed arguments untouched.
+  if (!always_array && arrays.size() == 1) {
+    return array_wrap(std::move(arrays.front()));
+  }
+  VALUE out = rb_ary_new_capa(static_cast<long>(arrays.size()));
+  for (auto& a : arrays) {
+    rb_ary_push(out, array_wrap(std::move(a)));
+  }
+  return out;
 }
 
 static void rethrow_captured_exception(const std::exception_ptr& error) {
@@ -1377,10 +1538,15 @@ static void rethrow_captured_exception(const std::exception_ptr& error) {
 
 template <typename Fn>
 static mx::array call_mx_array_without_gvl(Fn&& fn) {
+  // These operations build graph nodes. A lone Ruby thread has no one to
+  // yield to. Evaluation and synchronization release the GVL independently.
+  if (rb_thread_alone())
+    return fn();
+
   using FnType = std::decay_t<Fn>;
   struct Payload {
     FnType* fn;
-    mx::array output;
+    std::optional<mx::array> output;
     std::exception_ptr error;
   };
   auto call_without_gvl = [](void* arg) -> void* {
@@ -1394,10 +1560,10 @@ static mx::array call_mx_array_without_gvl(Fn&& fn) {
   };
 
   FnType fn_local = std::forward<Fn>(fn);
-  Payload payload{&fn_local, mx::array(0.0f), nullptr};
+  Payload payload{&fn_local, std::nullopt, nullptr};
   rb_thread_call_without_gvl(call_without_gvl, &payload, RUBY_UBF_IO, nullptr);
   rethrow_captured_exception(payload.error);
-  return payload.output;
+  return std::move(payload.output.value());
 }
 
 struct FunctionVectorCallPayload {
@@ -1453,6 +1619,8 @@ static void* function_value_grad_call_without_gvl(void* arg) {
 }
 
 static VALUE function_call(int argc, VALUE* argv, VALUE self) {
+  int state = 0;
+  VALUE failure = Qnil;
   try {
     FunctionWrapper* wrapper = nullptr;
     TypedData_Get_Struct(self, FunctionWrapper, &function_data_type, wrapper);
@@ -1468,12 +1636,11 @@ static VALUE function_call(int argc, VALUE* argv, VALUE self) {
         kwargs_hash = argv[argc - 1];
       }
 
-      mx::Args args;
-      args.reserve(static_cast<size_t>(positional_argc));
-      for (int i = 0; i < positional_argc; ++i) {
-        args.push_back(array_from_ruby(argv[i], std::nullopt));
+      auto args = function_inputs(positional_argc, argv);
+      mx::Kwargs kwargs;
+      if (!NIL_P(kwargs_hash)) {
+        convert_function_argument([&] { append_array_map(kwargs_hash, kwargs); });
       }
-      mx::Kwargs kwargs = NIL_P(kwargs_hash) ? mx::Kwargs{} : array_map_from_ruby_hash(kwargs_hash);
       std::vector<mx::array> outputs;
       if (wrapper->release_gvl) {
         FunctionArgsKwCallPayload payload{wrapper, &args, &kwargs, &outputs, nullptr};
@@ -1486,17 +1653,10 @@ static VALUE function_call(int argc, VALUE* argv, VALUE self) {
       } else {
         outputs = wrapper->args_kwargs_fn(args, kwargs);
       }
-      if (wrapper->always_array_output) {
-        return ruby_array_of_arrays(outputs);
-      }
-      return ruby_from_array_vector_auto(outputs);
+      return function_outputs(std::move(outputs), wrapper->always_array_output);
     }
 
-    std::vector<mx::array> inputs;
-    inputs.reserve(static_cast<size_t>(argc));
-    for (int i = 0; i < argc; ++i) {
-      inputs.push_back(array_from_ruby(argv[i], std::nullopt));
-    }
+    auto inputs = function_inputs(argc, argv);
 
     if (wrapper->returns_value_and_grad) {
       std::pair<std::vector<mx::array>, std::vector<mx::array>> result;
@@ -1512,8 +1672,8 @@ static VALUE function_call(int argc, VALUE* argv, VALUE self) {
         result = wrapper->value_grad_fn(inputs);
       }
       VALUE out = rb_ary_new_capa(2);
-      rb_ary_push(out, ruby_from_array_vector_auto(result.first));
-      rb_ary_push(out, ruby_from_array_vector_auto(result.second));
+      rb_ary_push(out, function_outputs(std::move(result.first)));
+      rb_ary_push(out, function_outputs(std::move(result.second)));
       return out;
     }
 
@@ -1530,11 +1690,16 @@ static VALUE function_call(int argc, VALUE* argv, VALUE self) {
       outputs = wrapper->vector_fn(inputs);
     }
 
-    return ruby_from_array_vector_auto(outputs);
+    return function_outputs(std::move(outputs));
+  } catch (const FunctionArgumentJump& jump) {
+    state = jump.state;
   } catch (const std::exception& error) {
-    raise_std_exception(error);
-    return Qnil;
+    failure = rb_exc_new_cstr(rb_eRuntimeError, error.what());
   }
+  if (state) {
+    rb_jump_tag(state);
+  }
+  rb_exc_raise(failure);
 }
 
 static VALUE function_wrap_vector(
@@ -2226,7 +2391,7 @@ static VALUE array_initialize(int argc, VALUE* argv, VALUE self) {
 
     ArrayWrapper* wrapper = nullptr;
     TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
-    wrapper->array = array_from_ruby(value, optional_dtype_from_value(dtype));
+    wrapper->replace(array_from_ruby(value, optional_dtype_from_value(dtype)));
     return self;
   } catch (const std::exception& error) {
     raise_std_exception(error);
@@ -2238,6 +2403,12 @@ static VALUE array_ndim(VALUE self) {
   ArrayWrapper* wrapper = nullptr;
   TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
   return INT2NUM(static_cast<int>(wrapper->array.ndim()));
+}
+
+static VALUE array_tracer_p(VALUE self) {
+  ArrayWrapper* wrapper = nullptr;
+  TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
+  return wrapper->array.is_tracer() ? Qtrue : Qfalse;
 }
 
 static VALUE array_size(VALUE self) {
@@ -2255,6 +2426,18 @@ static VALUE array_shape(VALUE self) {
     rb_ary_push(shape, INT2NUM(dim));
   }
   return shape;
+}
+
+static VALUE array_shape_at(VALUE self, VALUE index) {
+  long axis = NUM2LONG(index);
+  ArrayWrapper* wrapper = nullptr;
+  TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
+  const auto& shape = wrapper->array.shape();
+  const auto rank = static_cast<long>(shape.size());
+  if (axis < 0) {
+    axis += rank;
+  }
+  return axis < 0 || axis >= rank ? Qnil : INT2NUM(shape[axis]);
 }
 
 static VALUE array_dtype(VALUE self) {
@@ -2468,11 +2651,17 @@ static VALUE array_scalar_operand(VALUE self, VALUE other) {
   }
 }
 
-static VALUE array_binary_op(VALUE self, VALUE other, const std::function<mx::array(mx::array, mx::array)>& op) {
+template <typename Op>
+static VALUE array_binary_op(VALUE self, VALUE other, Op op) {
   ArrayWrapper* wrapper = nullptr;
   TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
 
   try {
+    if (RB_TYPE_P(other, T_DATA) && rb_obj_is_kind_of(other, cArray)) {
+      ArrayWrapper* rhs = nullptr;
+      TypedData_Get_Struct(other, ArrayWrapper, &array_data_type, rhs);
+      return array_wrap(op(wrapper->array, rhs->array));
+    }
     auto rhs = operand_from_ruby(other, wrapper->array.dtype());
     return array_wrap(op(wrapper->array, rhs));
   } catch (const std::exception& error) {
@@ -2482,19 +2671,19 @@ static VALUE array_binary_op(VALUE self, VALUE other, const std::function<mx::ar
 }
 
 static VALUE array_add(VALUE self, VALUE other) {
-  return array_binary_op(self, other, [](mx::array a, mx::array b) { return mx::add(a, b); });
+  return array_binary_op(self, other, [](const auto& a, const auto& b) { return mx::add(a, b); });
 }
 
 static VALUE array_subtract(VALUE self, VALUE other) {
-  return array_binary_op(self, other, [](mx::array a, mx::array b) { return mx::subtract(a, b); });
+  return array_binary_op(self, other, [](const auto& a, const auto& b) { return mx::subtract(a, b); });
 }
 
 static VALUE array_multiply(VALUE self, VALUE other) {
-  return array_binary_op(self, other, [](mx::array a, mx::array b) { return mx::multiply(a, b); });
+  return array_binary_op(self, other, [](const auto& a, const auto& b) { return mx::multiply(a, b); });
 }
 
 static VALUE array_divide(VALUE self, VALUE other) {
-  return array_binary_op(self, other, [](mx::array a, mx::array b) { return mx::divide(a, b); });
+  return array_binary_op(self, other, [](const auto& a, const auto& b) { return mx::divide(a, b); });
 }
 
 static VALUE array_aref(VALUE self, VALUE index) {
@@ -2643,8 +2832,100 @@ static VALUE core_divmod(VALUE, VALUE a, VALUE b) {
 }
 
 static mx::Shape slice_vector(VALUE value) {
-  auto values = int_vector_from_ruby(value);
-  return mx::Shape(values.begin(), values.end());
+  return int_vector_from_ruby<mx::Shape>(value);
+}
+
+// The general Ruby indexer handles broadcasting, steps, inserted dimensions,
+// and tensor indices. A basic rectangular view needs only two shape vectors.
+// Return nil to let the general indexer handle anything else (including its
+// existing bounds diagnostics and empty assignment semantics).
+static VALUE array_basic_slice(VALUE self, VALUE indices, VALUE update) {
+  Check_Type(indices, T_ARRAY);
+  if (!NIL_P(update) && (RB_OBJ_FROZEN(self) || rb_class_of(self) != cArray)) {
+    return Qnil;
+  }
+  try {
+    ArrayWrapper* wrapper = nullptr;
+    TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
+    const auto& src = wrapper->array;
+    const int ndim = static_cast<int>(src.ndim());
+    const auto count = RARRAY_LEN(indices);
+    if (ndim == 0 || count > ndim + 1 || count == 0) {
+      return Qnil;
+    }
+    static const VALUE all = ID2SYM(rb_intern("all"));
+    static const VALUE ellipsis = ID2SYM(rb_intern("ellipsis"));
+    mx::Shape start(ndim, 0);
+    mx::Shape stop = src.shape();
+    std::vector<int> remove;
+    int axis = 0;
+    bool expanded = false;
+    for (long pos = 0; pos < count; ++pos) {
+      const VALUE index = rb_ary_entry(indices, pos);
+      if (index == ellipsis) {
+        if (expanded) {
+          return Qnil;
+        }
+        expanded = true;
+        axis += ndim + 1 - static_cast<int>(count);
+        continue;
+      }
+      if (axis >= ndim) {
+        return Qnil;
+      }
+      const int size = src.shape(axis);
+      if (RB_FIXNUM_P(index) && NIL_P(update)) {
+        long i = FIX2LONG(index);
+        if (i < 0) {
+          i += size;
+        }
+        if (i < 0 || i >= size) {
+          return Qnil;
+        }
+        start[axis] = i;
+        stop[axis] = i + 1;
+        remove.push_back(axis);
+      } else if (CLASS_OF(index) == rb_cRange) {
+        VALUE first, last;
+        int exclusive;
+        if (!rb_range_values(index, &first, &last, &exclusive) ||
+            !(NIL_P(first) || RB_FIXNUM_P(first)) ||
+            !(NIL_P(last) || RB_FIXNUM_P(last))) {
+          return Qnil;
+        }
+        const auto bound = [size](VALUE v, bool inclusive) {
+          long n = FIX2LONG(v);
+          n += n < 0 ? size : 0;
+          return std::clamp<long>(n + inclusive, 0, size);
+        };
+        start[axis] = NIL_P(first) ? 0 : bound(first, false);
+        stop[axis] = NIL_P(last) ? size : bound(last, !exclusive);
+        if (start[axis] >= stop[axis]) {
+          return Qnil;
+        }
+      } else if (index != all) {
+        return Qnil;
+      }
+      ++axis;
+    }
+    if (!NIL_P(update)) {
+      auto values = array_unwrap(update);
+      if (values.ndim() > src.ndim() || src.size() == 0) {
+        return Qnil;
+      }
+      // Keep the result on the receiver. A temporary Ruby array would
+      // retain an extra MLX handle until collection and prevent reuse of
+      // this buffer on the next update. MLX still protects existing views.
+      wrapper->replace(mx::slice_update(
+          src, values, std::move(start), std::move(stop)));
+      return self;
+    }
+    auto view = mx::slice(src, std::move(start), std::move(stop));
+    return array_wrap(remove.empty() ? view : mx::squeeze(view, remove));
+  } catch (const std::exception& error) {
+    raise_std_exception(error);
+    return Qnil;
+  }
 }
 
 static VALUE core_slice(int argc, VALUE* argv, VALUE) {
@@ -5643,30 +5924,25 @@ static VALUE core_rope(int argc, VALUE* argv, VALUE) {
   }
 }
 
-static VALUE core_scaled_dot_product_attention(int argc, VALUE* argv, VALUE) {
-  try {
-    VALUE q;
-    VALUE k;
-    VALUE v;
-    VALUE scale;
-    VALUE mask;
-    VALUE sinks;
-    VALUE stream;
-    VALUE window_size, force_fused;
-    rb_scan_args(
-        argc,
-        argv,
-        "36",
-        &q,
-        &k,
-        &v,
-        &scale,
-        &mask,
-        &sinks,
-        &stream,
-        &window_size,
-        &force_fused);
+struct AttentionAppend {
+  VALUE keys;
+  VALUE values;
+  int offset;
+};
 
+static VALUE attention_impl(
+    VALUE q,
+    VALUE k,
+    VALUE v,
+    VALUE scale,
+    VALUE mask,
+    VALUE sinks,
+    VALUE stream,
+    VALUE window_size,
+    VALUE force_fused,
+    std::optional<int> length = std::nullopt,
+    const AttentionAppend* append = nullptr) {
+  try {
     std::string mask_mode;
     std::optional<mx::array> mask_arr = std::nullopt;
     if (!NIL_P(mask)) {
@@ -5679,23 +5955,123 @@ static VALUE core_scaled_dot_product_attention(int argc, VALUE* argv, VALUE) {
 
     auto sinks_v = optional_array_from_value(sinks);
     const float scale_v = NIL_P(scale) ? 1.0f : static_cast<float>(NUM2DBL(scale));
+    auto stream_v = stream_or_device_from_value(stream);
+    auto query = array_from_ruby(q, std::nullopt);
+    auto keys = array_from_ruby(k, std::nullopt);
+    auto values = array_from_ruby(v, std::nullopt);
 
-    return array_wrap(
+    ArrayWrapper *key_cache = nullptr, *value_cache = nullptr;
+    if (append) {
+      if (RB_OBJ_FROZEN(append->keys) || RB_OBJ_FROZEN(append->values)) {
+        return Qnil;
+      }
+      TypedData_Get_Struct(append->keys, ArrayWrapper, &array_data_type, key_cache);
+      TypedData_Get_Struct(append->values, ArrayWrapper, &array_data_type, value_cache);
+      auto fits = [&](const mx::array& data, const mx::array& buffer) {
+        return data.ndim() == 4 && buffer.ndim() == 4 && data.size() &&
+            !data.is_tracer() && !buffer.is_tracer() &&
+            data.shape(0) == buffer.shape(0) && data.shape(1) == buffer.shape(1) &&
+            data.shape(3) == buffer.shape(3) &&
+            data.shape(2) <= buffer.shape(2) - append->offset;
+      };
+      if (query.ndim() != 4 || query.is_tracer() || !fits(keys, key_cache->array) ||
+          !fits(values, value_cache->array) || keys.shape(2) != values.shape(2)) {
+        return Qnil;
+      }
+      length = append->offset + keys.shape(2);
+      auto update = [&](const mx::array& buffer, const mx::array& data) {
+        auto stop = buffer.shape();
+        stop[2] = *length;
+        return mx::slice_update(
+            buffer, data, {0, 0, append->offset, 0}, std::move(stop), stream_v);
+      };
+      keys = update(key_cache->array, keys);
+      values = update(value_cache->array, values);
+    }
+
+    // Keep prefix views inside the MLX graph. Ruby wrappers for these
+    // views would retain the full buffers after evaluation until GC.
+    auto kv_input = [&](mx::array& x, const char* name) {
+      if (!length) {
+        return std::move(x);
+      }
+      if (x.ndim() != 4) {
+        throw std::invalid_argument(
+            std::string("prefix_attention expects rank-4 ") + name);
+      }
+      if (*length > x.shape(2)) {
+        throw std::invalid_argument(
+            "prefix_attention length " + std::to_string(*length) +
+            " exceeds " + name + " capacity " + std::to_string(x.shape(2)));
+      }
+      auto stop = x.shape();
+      stop[2] = *length;
+      return mx::slice(x, mx::Shape(4, 0), std::move(stop), stream_v);
+    };
+
+    auto output = array_wrap(
         mxfast::scaled_dot_product_attention(
-            array_from_ruby(q, std::nullopt),
-            array_from_ruby(k, std::nullopt),
-            array_from_ruby(v, std::nullopt),
+            query,
+            kv_input(keys, "keys"),
+            kv_input(values, "values"),
             scale_v,
             optional_int(window_size).value_or(-1),
             mask_mode,
             mask_arr,
             sinks_v,
             RTEST(force_fused),
-            stream_or_device_from_value(stream)));
+            stream_v));
+    if (append) {
+      // Commit both updates only after constructing a valid attention
+      // graph. Existing slices keep their old handles, just as with []=.
+      key_cache->replace(std::move(keys));
+      value_cache->replace(std::move(values));
+    }
+    return output;
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
   }
+}
+
+static VALUE core_scaled_dot_product_attention(int argc, VALUE* argv, VALUE) {
+  VALUE q, k, v, scale, mask, sinks, stream, window_size, force_fused;
+  rb_scan_args(
+      argc, argv, "36", &q, &k, &v, &scale, &mask, &sinks, &stream, &window_size, &force_fused);
+  return attention_impl(q, k, v, scale, mask, sinks, stream, window_size, force_fused);
+}
+
+static VALUE core_prefix_attention(
+    VALUE, VALUE q, VALUE k, VALUE v, VALUE length, VALUE scale, VALUE mask, VALUE sinks, VALUE stream) {
+  if (!RB_INTEGER_TYPE_P(length)) {
+    rb_raise(rb_eTypeError, "length must be an integer");
+  }
+  const int n = NUM2INT(length);
+  if (n <= 0) {
+    rb_raise(rb_eArgError, "length must be positive");
+  }
+  return attention_impl(q, k, v, scale, mask, sinks, stream, Qnil, Qfalse, n);
+}
+
+static VALUE core_try_prefix_update_attention(
+    VALUE, VALUE q, VALUE k, VALUE v, VALUE keys, VALUE values, VALUE offset,
+    VALUE scale, VALUE mask, VALUE sinks, VALUE stream) {
+  if (!RB_FIXNUM_P(offset) || FIX2LONG(offset) < 0 ||
+      FIX2LONG(offset) > std::numeric_limits<int>::max() || keys == values ||
+      rb_class_of(keys) != cArray || rb_class_of(values) != cArray ||
+      (!NIL_P(mask) && !RB_TYPE_P(mask, T_STRING) && !SYMBOL_P(mask) && rb_class_of(mask) != cArray) ||
+      (!NIL_P(sinks) && rb_class_of(sinks) != cArray) ||
+      mask == keys || mask == values || sinks == keys || sinks == values ||
+      mlx_ruby::GraphReplay::recording()) {
+    return Qnil;
+  }
+  for (VALUE input : {q, k, v}) {
+    if (rb_class_of(input) != cArray || input == keys || input == values) {
+      return Qnil;
+    }
+  }
+  AttentionAppend append{keys, values, FIX2INT(offset)};
+  return attention_impl(q, k, v, scale, mask, sinks, stream, Qnil, Qfalse, std::nullopt, &append);
 }
 
 static VALUE core_abs(VALUE, VALUE array) {
@@ -7395,11 +7771,8 @@ static VALUE core_precompiled_cuda_kernel(int argc, VALUE* argv, VALUE) {
 
 static VALUE core_eval(int argc, VALUE* argv, VALUE) {
   try {
-    std::vector<mx::array> arrays;
-    arrays.reserve(static_cast<size_t>(argc));
-    for (int i = 0; i < argc; ++i) {
-      collect_arrays_from_tree(argv[i], arrays);
-    }
+    VALUE owners = Qnil;
+    auto arrays = arrays_from_trees(argc, argv, &owners);
 
     struct CoreEvalPayload {
       std::vector<mx::array>* arrays;
@@ -7408,7 +7781,7 @@ static VALUE core_eval(int argc, VALUE* argv, VALUE) {
     auto core_eval_without_gvl = [](void* arg) -> void* {
       auto* payload = reinterpret_cast<CoreEvalPayload*>(arg);
       try {
-        mx::eval(*payload->arrays);
+        mx::eval(std::move(*payload->arrays));
       } catch (...) {
         payload->error = std::current_exception();
       }
@@ -7421,6 +7794,14 @@ static VALUE core_eval(int argc, VALUE* argv, VALUE) {
     // in the compiler. Release the GVL and handle interrupts on return.
     rb_thread_call_without_gvl(core_eval_without_gvl, &payload, nullptr, nullptr);
     rethrow_captured_exception(payload.error);
+    if (!NIL_P(owners)) {
+      for (long i = 0; i < RARRAY_LEN(owners); ++i) {
+        ArrayWrapper* wrapper = nullptr;
+        TypedData_Get_Struct(rb_ary_entry(owners, i), ArrayWrapper, &array_data_type, wrapper);
+        wrapper->account_memory();
+      }
+      RB_GC_GUARD(owners);
+    }
     return Qnil;
   } catch (const std::exception& error) {
     raise_std_exception(error);
@@ -7430,11 +7811,7 @@ static VALUE core_eval(int argc, VALUE* argv, VALUE) {
 
 static VALUE core_async_eval(int argc, VALUE* argv, VALUE) {
   try {
-    std::vector<mx::array> arrays;
-    arrays.reserve(static_cast<size_t>(argc));
-    for (int i = 0; i < argc; ++i) {
-      collect_arrays_from_tree(argv[i], arrays);
-    }
+    auto arrays = arrays_from_trees(argc, argv);
 
     struct CoreAsyncEvalPayload {
       std::vector<mx::array>* arrays;
@@ -7443,7 +7820,7 @@ static VALUE core_async_eval(int argc, VALUE* argv, VALUE) {
     auto core_async_eval_without_gvl = [](void* arg) -> void* {
       auto* payload = reinterpret_cast<CoreAsyncEvalPayload*>(arg);
       try {
-        mx::async_eval(*payload->arrays);
+        mx::async_eval(std::move(*payload->arrays));
       } catch (...) {
         payload->error = std::current_exception();
       }
@@ -7461,9 +7838,16 @@ static VALUE core_async_eval(int argc, VALUE* argv, VALUE) {
   }
 }
 
+// MLX chooses the compile mode when it creates a callable. Keep cached
+// functions in sync with later explicit mode changes. These
+// flags are accessed only by Ruby methods holding the GVL.
+static bool compile_enabled = std::getenv("MLX_DISABLE_COMPILE") == nullptr;
+static unsigned long compile_generation = 0;
+
 static VALUE core_disable_compile(VALUE) {
   try {
     mx::disable_compile();
+    compile_enabled = false;
     return Qnil;
   } catch (const std::exception& error) {
     raise_std_exception(error);
@@ -7474,6 +7858,8 @@ static VALUE core_disable_compile(VALUE) {
 static VALUE core_enable_compile(VALUE) {
   try {
     mx::enable_compile();
+    compile_enabled = true;
+    ++compile_generation;
     return Qnil;
   } catch (const std::exception& error) {
     raise_std_exception(error);
@@ -7530,6 +7916,53 @@ static VALUE core_compile(int argc, VALUE* argv, VALUE) {
     // Tracing and retracing call the Ruby function. Only imported graphs can
     // run without the GVL for the entire call.
     return function_wrap_vector(std::move(compiled), refs);
+  } catch (const std::exception& error) {
+    raise_std_exception(error);
+    return Qnil;
+  }
+}
+
+static VALUE core_compile_graph(int argc, VALUE* argv, VALUE) {
+  VALUE fun, fuse;
+  rb_scan_args(argc, argv, "11", &fun, &fuse);
+  if (!rb_respond_to(fun, symbol_ids().call)) {
+    rb_raise(rb_eTypeError, "expected callable object");
+  }
+  try {
+    // Keep callback failures inside the MLX recording scope. Raising from
+    // Ruby here would bypass the destructors that release the trace.
+    auto capture = [fun](const mx::Args& inputs) {
+      VALUE arguments = ruby_array_of_arrays(inputs);
+      VALUE result = call_ruby(fun, arguments);
+      if (mlx_ruby::GraphReplay::recording()) {
+        for (size_t i = 0; i < inputs.size(); ++i) {
+          if (array_handle(RARRAY_AREF(arguments, i)).id() != inputs[i].id()) {
+            throw std::invalid_argument("[compile_graph] Cannot modify an input while recording");
+          }
+        }
+      }
+      RB_GC_GUARD(arguments);
+      mx::Args arrays;
+      auto collect = [&](VALUE value) {
+        if (!rb_typeddata_is_kind_of(value, &array_data_type)) {
+          throw std::invalid_argument("[compile_graph] Expected an MLX array or flat list of arrays");
+        }
+        arrays.push_back(array_handle(value));
+      };
+      if (RB_TYPE_P(result, T_ARRAY)) {
+        for (long i = 0; i < RARRAY_LEN(result); ++i) {
+          collect(RARRAY_AREF(result, i));
+        }
+      } else {
+        collect(result);
+      }
+      return arrays;
+    };
+    return function_wrap_vector(
+        [graph = mlx_ruby::GraphReplay(std::move(capture), RTEST(fuse))](const mx::Args& inputs) mutable {
+          return graph(inputs, compile_enabled, compile_generation);
+        },
+        fun);
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -7800,11 +8233,7 @@ static VALUE core_export_to_dot(int argc, VALUE* argv, VALUE) {
       rb_raise(rb_eArgError, "export_to_dot expects a path and at least one output");
     }
 
-    std::vector<mx::array> outputs;
-    outputs.reserve(static_cast<size_t>(argc - 1));
-    for (int i = 1; i < argc; ++i) {
-      collect_arrays_from_tree(argv[i], outputs);
-    }
+    auto outputs = arrays_from_trees(argc - 1, argv + 1);
 
     std::ofstream out(string_from_ruby(argv[0]));
     if (!out.is_open()) {
@@ -7923,6 +8352,166 @@ static VALUE with_mlx_errors(F&& fn) {
   }
 }
 
+#include "state_guard.hpp"
+
+// Build the usual lazy graphs without passing the intermediate transpose
+// or sigmoid through Ruby. A nil result requests normal Ruby dispatch for
+// custom operands, including arrays with singleton methods.
+static VALUE core_native_linear(int argc, VALUE* argv, VALUE) {
+  rb_check_arity(argc, 2, 3);
+  for (int i = 0; i < argc; ++i) {
+    if (rb_class_of(argv[i]) != cArray) {
+      return Qnil;
+    }
+  }
+  return with_mlx_errors([&]() {
+    auto input = array_handle(argv[0]);
+    auto weight = mx::transpose(array_handle(argv[1]));
+    if (argc == 3) {
+      return array_wrap(mx::addmm(array_handle(argv[2]), input, weight));
+    }
+    return array_wrap(call_mx_array_without_gvl([&]() {
+#if defined(__linux__) && defined(__x86_64__)
+      return mlx_ruby::DenseProjection16::project(input, weight);
+#else
+      return mx::matmul(input, weight);
+#endif
+    }));
+  });
+}
+
+#if defined(__linux__) && defined(__x86_64__)
+static VALUE core_native_cpu_affine4(VALUE, VALUE x, VALUE w, VALUE scales, VALUE biases) {
+  if (mx::default_device().type != mx::Device::cpu) {
+    return Qnil;
+  }
+  for (VALUE arg : {x, w, scales, biases}) {
+    if (rb_class_of(arg) != cArray) {
+      return Qnil;
+    }
+  }
+  return with_mlx_errors([&]() {
+    auto input = array_handle(x);
+    auto weight = array_handle(w);
+    auto scale = array_handle(scales);
+    auto bias = array_handle(biases);
+    if (input.is_tracer() || weight.is_tracer() || scale.is_tracer() || bias.is_tracer() ||
+        (input.dtype() != mx::float16 && input.dtype() != mx::bfloat16) ||
+        scale.dtype() != input.dtype() || bias.dtype() != input.dtype() ||
+        weight.dtype() != mx::uint32 || weight.ndim() != 2 || scale.ndim() != 2 ||
+        bias.shape() != scale.shape() || input.ndim() == 0 || !input.size() || !weight.size()) {
+      return Qnil;
+    }
+    // One scale and bias are required for every 64 weights in each row.
+    const int k = input.shape(-1);
+    if (k % 64 || weight.shape(0) != scale.shape(0) ||
+        weight.shape(1) != k / 8 || scale.shape(1) != k / 64) {
+      throw std::invalid_argument("[quantized_matmul] Incompatible 4-bit projection dimensions");
+    }
+    // Use MLX's shape and dtype rules and retain its ordinary implementation
+    // for strided views.
+    auto result = mx::quantized_matmul(input, weight, scale, bias, true, 64, 4);
+    return array_wrap(mx::array(
+        result.shape(), result.dtype(),
+        std::make_shared<mlx_ruby::PackedAffine4>(result.primitive_ptr()), result.inputs()));
+  });
+}
+#endif
+
+static VALUE core_native_cpu_rms_norm(VALUE, VALUE x, VALUE weight, VALUE eps) {
+  if (rb_class_of(x) != cArray || rb_class_of(weight) != cArray) {
+    return Qnil;
+  }
+  return with_mlx_errors([&]() {
+    if (mx::default_device().type != mx::Device::cpu) {
+      return Qnil;
+    }
+    const auto input = array_handle(x);
+    const auto w = array_handle(weight);
+    if (input.is_tracer() || w.is_tracer() || input.ndim() == 0 || input.size() == 0 ||
+        w.ndim() != 1 || w.shape(0) != input.shape(-1) || w.dtype() != input.dtype() ||
+        (input.dtype() != mx::float32 && input.dtype() != mx::float16 && input.dtype() != mx::bfloat16)) {
+      return Qnil;
+    }
+    const auto stream = mx::to_stream({});
+    const auto values = mx::astype(input, mx::float32, stream);
+    const auto means = mx::mean(mx::square(values, stream), -1, true, stream);
+    const auto epsilon = static_cast<float>(NUM2DBL(eps));
+    return array_wrap(mx::array(
+        input.shape(), input.dtype(), std::make_shared<mlx_ruby::ApplyRMSNorm>(stream, epsilon),
+        {input, means, w}));
+  });
+}
+
+static VALUE core_native_apply_rotary(VALUE, VALUE x, VALUE phases) {
+  if (rb_class_of(x) != cArray || rb_class_of(phases) != cArray) {
+    return Qnil;
+  }
+  return with_mlx_errors([&]() {
+    const auto input = array_handle(x);
+    const auto table = array_handle(phases);
+    const auto stream = mx::to_stream({});
+    if (stream.device != mx::Device::cpu || input.is_tracer() || table.is_tracer() ||
+        input.ndim() != 4 || input.size() == 0 || input.shape(3) % 2 != 0 ||
+        table.ndim() != 3 || table.shape(0) != 1 ||
+        table.shape(1) != input.shape(2) || table.shape(2) != input.shape(3) ||
+        table.dtype() != input.dtype() ||
+        (input.dtype() != mx::float32 && input.dtype() != mx::float16 && input.dtype() != mx::bfloat16)) {
+      return Qnil;
+    }
+    return array_wrap(mx::array(
+        input.shape(), input.dtype(), std::make_shared<mlx_ruby::ApplyRotary>(stream),
+        {input, table}));
+  });
+}
+
+static bool can_compile_on_gpu(const mx::array& input) {
+  return compile_enabled && !mlx_ruby::GraphReplay::recording() &&
+      mx::default_device().type == mx::Device::gpu && !input.is_tracer() &&
+      mx::issubdtype(input.dtype(), mx::floating);
+}
+
+static VALUE core_native_silu(VALUE, VALUE x) {
+  if (rb_class_of(x) != cArray) {
+    return Qnil;
+  }
+  return with_mlx_errors([&]() {
+    auto input = array_handle(x);
+    if (can_compile_on_gpu(input)) {
+      // A captureless function has a stable cache identity in MLX.
+      using Arrays = std::vector<mx::array>;
+      auto fused = mx::compile(
+          [](const Arrays& args) {
+            return Arrays{mx::multiply(args[0], mx::sigmoid(args[0]))};
+          },
+          true);
+      auto result = fused({input});
+      return array_wrap(std::move(result.front()));
+    }
+    auto sigmoid = mx::sigmoid(input);
+    return array_wrap(call_mx_array_without_gvl(
+        [&]() { return mx::multiply(input, sigmoid); }));
+  });
+}
+
+static VALUE core_compile_key(VALUE, VALUE x) {
+  if (!compile_enabled || mlx_ruby::GraphReplay::recording() || rb_class_of(x) != cArray) {
+    return Qnil;
+  }
+  return with_mlx_errors([&]() -> VALUE {
+    return array_reference(x).is_tracer() ? Qnil : ULONG2NUM(compile_generation);
+  });
+}
+
+static VALUE core_gpu_compile_key(VALUE, VALUE x) {
+  if (rb_class_of(x) != cArray) {
+    return Qnil;
+  }
+  return with_mlx_errors([&]() -> VALUE {
+    return can_compile_on_gpu(array_reference(x)) ? ULONG2NUM(compile_generation) : Qnil;
+  });
+}
+
 // Custom transforms may survive the Ruby call that produced their graph.
 // A primitive can be freed on an MLX worker, where the Ruby GC API cannot
 // be used. Only keep weak references here. Ruby marks live callbacks and
@@ -7958,6 +8547,9 @@ static VALUE ruby_axis_list(const std::vector<int>& axes) {
 
 static VALUE native_custom_apply(VALUE, VALUE inputs, VALUE callbacks) {
   return with_mlx_errors([&]() -> VALUE {
+    if (mlx_ruby::GraphReplay::recording()) {
+      throw std::invalid_argument("[compile_graph] Unsupported primitive CustomTransforms");
+    }
     Check_Type(callbacks, T_ARRAY);
     if (RARRAY_LEN(callbacks) != 4)
       throw std::invalid_argument(
@@ -8724,8 +9316,7 @@ static VALUE core_get_memory_limit(VALUE) {
 
 static VALUE core_get_array_buffer_size(VALUE, VALUE trees) {
   return with_mlx_errors([&]() -> VALUE {
-    std::vector<mx::array> arrays;
-    collect_arrays_from_tree(trees, arrays);
+    auto arrays = arrays_from_trees(1, &trees);
     return SIZET2NUM(mx::get_array_buffer_size(arrays));
   });
 }
@@ -9051,7 +9642,7 @@ static VALUE array_buffer(VALUE self, VALUE writable) {
     if (RTEST(writable)) {
       ArrayWrapper* wrapper = nullptr;
       TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
-      wrapper->array = std::move(data);
+      wrapper->replace(std::move(data));
     }
     return buffer;
   });
@@ -9115,7 +9706,7 @@ static VALUE array_marshal_load(VALUE self, VALUE state) {
     if (size)
       std::memcpy(result.data<char>(), RSTRING_PTR(bytes), size);
     result.set_status(mx::array::Status::available);
-    wrapper->array = std::move(result);
+    wrapper->replace(std::move(result));
     return self;
   });
 }
@@ -9280,7 +9871,7 @@ static VALUE array_replace(VALUE self, VALUE other) {
   rb_check_frozen(self);
   ArrayWrapper* wrapper = nullptr;
   TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
-  wrapper->array = array_unwrap(other);
+  wrapper->replace(array_unwrap(other));
   return self;
 }
 
@@ -9290,6 +9881,7 @@ extern "C" void Init_native(void) {
   rb_define_singleton_method(mNative, "loaded?", RUBY_METHOD_FUNC(native_loaded_p), 0);
 
   mCore = rb_define_module_under(mMLX, "Core");
+  mlx_ruby::state_guard::init(mCore);
   init_onnx_native_bindings(mMLX);
   rb_gc_register_mark_object(TypedData_Wrap_Struct(
       rb_cObject, &transform_roots_type, &transform_roots));
@@ -9387,6 +9979,20 @@ extern "C" void Init_native(void) {
       "finish_config_scope",
       RUBY_METHOD_FUNC(core_finish_config_scope),
       1);
+  rb_define_private_method(
+      rb_singleton_class(mCore), "native_linear", RUBY_METHOD_FUNC(core_native_linear), -1);
+#if defined(__linux__) && defined(__x86_64__)
+  rb_define_private_method(
+      rb_singleton_class(mCore), "native_cpu_affine4", RUBY_METHOD_FUNC(core_native_cpu_affine4), 4);
+#endif
+  rb_define_private_method(
+      rb_singleton_class(mCore), "native_apply_rotary", RUBY_METHOD_FUNC(core_native_apply_rotary), 2);
+  rb_define_private_method(
+      rb_singleton_class(mCore), "native_cpu_rms_norm", RUBY_METHOD_FUNC(core_native_cpu_rms_norm), 3);
+  rb_define_private_method(
+      rb_singleton_class(mCore), "native_silu", RUBY_METHOD_FUNC(core_native_silu), 1);
+  rb_define_singleton_method(
+      mCore, "gpu_compile_key", RUBY_METHOD_FUNC(core_gpu_compile_key), 1);
   rb_define_singleton_method(
       mCore, "config_get", RUBY_METHOD_FUNC(core_config_get), 2);
   rb_define_singleton_method(
@@ -9430,8 +10036,10 @@ extern "C" void Init_native(void) {
   rb_define_alloc_func(cArray, array_alloc);
   rb_define_method(cArray, "initialize", RUBY_METHOD_FUNC(array_initialize), -1);
   rb_define_method(cArray, "ndim", RUBY_METHOD_FUNC(array_ndim), 0);
+  rb_define_method(cArray, "tracer?", RUBY_METHOD_FUNC(array_tracer_p), 0);
   rb_define_method(cArray, "size", RUBY_METHOD_FUNC(array_size), 0);
   rb_define_method(cArray, "shape", RUBY_METHOD_FUNC(array_shape), 0);
+  rb_define_method(cArray, "shape_at", RUBY_METHOD_FUNC(array_shape_at), 1);
   rb_define_method(cArray, "dtype", RUBY_METHOD_FUNC(array_dtype), 0);
   rb_define_method(cArray, "__bytes__", RUBY_METHOD_FUNC(array_bytes), 0);
   rb_define_private_method(
@@ -9457,6 +10065,8 @@ extern "C" void Init_native(void) {
   rb_define_method(cArray, "/", RUBY_METHOD_FUNC(array_divide), 1);
   rb_define_private_method(
       cArray, "index_first", RUBY_METHOD_FUNC(array_aref), 1);
+  rb_define_private_method(
+      cArray, "basic_slice", RUBY_METHOD_FUNC(array_basic_slice), 2);
   rb_define_private_method(
       cArray, "gather_indices", RUBY_METHOD_FUNC(array_gather), 2);
   rb_define_private_method(
@@ -9693,6 +10303,11 @@ extern "C" void Init_native(void) {
       "scaled_dot_product_attention",
       RUBY_METHOD_FUNC(core_scaled_dot_product_attention),
       -1);
+  rb_define_private_method(
+      rb_singleton_class(mCore), "native_prefix_attention", RUBY_METHOD_FUNC(core_prefix_attention), 8);
+  rb_define_private_method(
+      rb_singleton_class(mCore), "native_try_prefix_update_attention",
+      RUBY_METHOD_FUNC(core_try_prefix_update_attention), 10);
   rb_define_singleton_method(mCore, "arange", RUBY_METHOD_FUNC(core_arange), -1);
   rb_define_singleton_method(
       mCore, "linspace", RUBY_METHOD_FUNC(core_linspace), 6);
@@ -9822,6 +10437,9 @@ extern "C" void Init_native(void) {
   rb_define_singleton_method(mCore, "jvp", RUBY_METHOD_FUNC(core_jvp), 3);
   rb_define_singleton_method(mCore, "vjp", RUBY_METHOD_FUNC(core_vjp), 3);
   rb_define_singleton_method(mCore, "compile", RUBY_METHOD_FUNC(core_compile), -1);
+  rb_define_singleton_method(mCore, "compile_key", RUBY_METHOD_FUNC(core_compile_key), 1);
+  rb_define_private_method(
+      rb_singleton_class(mCore), "native_compile_graph", RUBY_METHOD_FUNC(core_compile_graph), -1);
   rb_define_singleton_method(mCore, "checkpoint", RUBY_METHOD_FUNC(core_checkpoint), 1);
   rb_define_singleton_method(mCore, "grad", RUBY_METHOD_FUNC(core_grad), -1);
   rb_define_singleton_method(mCore, "value_and_grad", RUBY_METHOD_FUNC(core_value_and_grad), -1);

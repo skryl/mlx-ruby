@@ -40,6 +40,33 @@ module MLX
       extend Namespace
       forward :cross_entropy, :cuda_kernel, :gated_delta_update, :layer_norm, :metal_kernel,
               :precompiled_cuda_kernel, :rms_norm, :rope, :scaled_dot_product_attention
+
+      if Core.respond_to?(:native_compile_graph, true)
+        # Replay a pure function over a flat list of tensors. Reuse only the
+        # most recent shape, dtype and stream signature. Pass changing weights
+        # explicitly. With fuse: true, MLX optimizes the graph once and may
+        # compile kernels on first evaluation. The default avoids JIT work.
+        def self.compile_graph(fun, fuse: false)
+          return Core.__send__(:native_compile_graph, fun, true) if fuse
+
+          Core.__send__(:native_compile_graph, fun)
+        end
+      end
+
+      if Core.respond_to?(:native_prefix_attention, true)
+        def self.prefix_attention(q, k, v, length, scale:, mask: nil, sinks: nil, stream: nil)
+          Core.__send__(:native_prefix_attention, q, k, v, length, scale, mask, sinks, stream)
+        end
+      end
+
+      if Core.respond_to?(:native_try_prefix_update_attention, true)
+        # Append K and V to fixed-capacity buffers and attend to their valid
+        # prefix. Return nil without modifying either buffer when the update
+        # needs growth, custom indexing or a graph transformation.
+        def self.try_prefix_update_attention!(q, k, v, keys, values, offset, scale:, mask: nil, sinks: nil, stream: nil)
+          Core.__send__(:native_try_prefix_update_attention, q, k, v, keys, values, offset, scale, mask, sinks, stream)
+        end
+      end
     end
 
     module Distributed
@@ -378,13 +405,10 @@ module MLX
              :rfftn, :irfftn, :hfft, :ihfft, :fftshift, :ifftshift, :qr, :inv, :pinv, :eig,
              :eigvals, :eigh, :eigvalsh, :lu, :lu_factor, :cholesky, :cholesky_inv, :tri_inv,
              :det, :slogdet, :svd, :svdvals
-      inputs %i[x], :stft, :layer_norm, :rms_norm, :all_sum, :all_max, :all_min, :all_gather, :sum_scatter
+      inputs %i[x], :stft, :all_sum, :all_max, :all_min, :all_gather, :sum_scatter
       inputs %i[stft_matrix], :istft
       inputs %i[a b], :cross, :solve, :solve_triangular
-      inputs %i[a dims], :rope
       inputs %i[logits targets], :cross_entropy
-      inputs %i[q k v], :scaled_dot_product_attention
-      inputs %i[q k v gamma beta], :gated_delta_update
       inputs %i[x dst], :send
       inputs %i[x src], :recv_like
       inputs %i[shape dtype src], :recv

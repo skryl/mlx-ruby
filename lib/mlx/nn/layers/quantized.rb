@@ -70,7 +70,26 @@ module MLX
       end
     end
 
+    module QuantizedProjection
+      private
+
+      def quantized_projection(x)
+        w, s, b = weight, scales, biases
+        group, width, quantization = group_size, bits, mode
+        if !training && group == 64 && width == 4 && quantization == "affine" &&
+            Core.respond_to?(:native_cpu_affine4, true)
+          result = Core.__send__(:native_cpu_affine4, x, w, s, b)
+          return result if result
+        end
+        Core.quantized_matmul(x, w, s, b, true, group, width, quantization)
+      end
+    end
+    private_constant :QuantizedProjection
+
     class QuantizedEmbedding < Module
+      include QuantizedReaders
+      include QuantizedProjection
+
       attr_reader :group_size, :bits, :mode, :num_embeddings, :dims
 
       def initialize(num_embeddings, dims, group_size: nil, bits: nil, mode: "affine")
@@ -98,7 +117,7 @@ module MLX
       end
 
       def as_linear(x)
-        MLX::Core.quantized_matmul(x, weight, scales, biases, true, group_size, bits, mode)
+        quantized_projection(x)
       end
 
       def self.from_embedding(embedding_layer, group_size: nil, bits: nil, mode: "affine")
@@ -113,6 +132,9 @@ module MLX
     end
 
     class QuantizedLinear < Module
+      include QuantizedReaders
+      include QuantizedProjection
+
       attr_reader :group_size, :bits, :mode
 
       def initialize(input_dims, output_dims, bias: true, group_size: nil, bits: nil, mode: "affine")
@@ -132,7 +154,7 @@ module MLX
       end
 
       def call(x)
-        out = MLX::Core.quantized_matmul(x, weight, scales, biases, true, group_size, bits, mode)
+        out = quantized_projection(x)
         if state.key?("bias")
           MLX::Core.add(out, bias)
         else

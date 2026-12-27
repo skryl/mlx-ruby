@@ -1,6 +1,6 @@
 ---
 format: mlx_parity_phase_manifest_v1
-generated_at: '2026-12-26T11:35:22Z'
+generated_at: '2026-12-27T03:19:01Z'
 phases:
   '0':
     file: test/parity/phase0_manifest_test.rb
@@ -590,6 +590,7 @@ phases:
     domain: nn
     methods:
     - test_alibi_slope_matrix_and_call
+    - test_rope_configuration_and_live_frequencies
     - test_rope_matches_core_rope
     - test_sinusoidal_positional_encoding_shape_and_order
   '192':

@@ -115,6 +115,8 @@ def checkpointed_steps(x, y):
 def training(name, value, gradient, **options):
     if name == "checkpointed_steps":
         return checkpointed_steps(value, gradient)
+    if name == "gelu_approx_gradient":
+        return mx.grad(lambda x: mx.sum(nn.gelu_approx(x) * gradient))(value)
     if name == "value_and_grad":
         def loss(w, x):
             return mx.mean(nn.silu(x @ w.T).square())

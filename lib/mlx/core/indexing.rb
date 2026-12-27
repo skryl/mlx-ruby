@@ -6,7 +6,7 @@ module MLX
       def [](*indices)
         return index_first(indices.first) if indices.length == 1 && indices.first.is_a?(Integer)
 
-        Index.new(self, indices).read
+        basic_slice(indices, nil) || Index.new(self, indices).read
       end
       alias __getitem__ []
 
@@ -16,7 +16,10 @@ module MLX
       end
 
       def []=(*indices, value)
-        replace_array(update_at(indices, value, :set))
+        result = basic_slice(indices, value) if value.is_a?(Array)
+        return self if result.equal?(self)
+
+        replace_array(result || update_at(indices, value, :set))
       end
 
       private

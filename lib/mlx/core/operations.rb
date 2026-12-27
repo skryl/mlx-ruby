@@ -5,6 +5,9 @@ module MLX
     # Keep the original positional order, including stream arguments, while
     # accepting named options from the Python API.
     module Operations
+      UNSET = Object.new.freeze
+      private_constant :UNSET
+
       # Preserve a bound method before installing a Ruby signature. Defining
       # these methods directly on Core keeps ordinary Ruby overrides and
       # alias_method working for DSL extensions.
@@ -18,17 +21,31 @@ module MLX
         return unless MLX.native_available?
 
         native = native_method(name)
-        keys = defaults.keys.freeze
-        values = defaults.values.freeze
+        # When the required arguments have names, bind them here. Wrapping
+        # this method a second time allocates another argument list even
+        # on the common path where every input is positional.
+        if required.is_a?(::Array)
+          inputs = required
+          binding = Arguments.new(inputs)
+          required = inputs.length
+        end
+        indices = defaults.keys.each_with_index.to_h.freeze
+        maximum = required + indices.length
+        # Cache missing trailing arguments at definition time. Tensor
+        # operations often pass all parameters except the stream.
+        values = defaults.values
+        suffixes = (0...values.size).map { |i| values.drop(i).freeze }.freeze
         Core.define_singleton_method(name) do |*args, **options|
-          unless args.length.between?(required, required + keys.length)
-            raise ArgumentError, "#{name} expects #{required}..#{required + keys.length} positional arguments"
+          binding.bind(args, options) if binding && args.length < required && !options.empty?
+          unless args.length.between?(required, maximum)
+            raise ArgumentError, "#{name} expects #{required}..#{maximum} positional arguments"
           end
           target = options.delete(:stream) if scoped
           supplied = args.length - required
-          args.concat(values.drop(supplied))
+          args.concat(suffixes[supplied]) if args.length < maximum
           options.each do |key, value|
-            index = keys.index(key)
+            index = indices[key]
+            raise ArgumentError, "multiple values for #{key}" if !index && inputs&.include?(key)
             raise ArgumentError, "unknown keyword for #{name}: #{key}" unless index
             raise ArgumentError, "multiple values for #{key}" if index < supplied
 
@@ -72,10 +89,34 @@ module MLX
       scoped :allclose, 2, rtol: 1e-5, atol: 1e-8, equal_nan: false, as_array: false
       scoped :isclose, 2, rtol: 1e-5, atol: 1e-8, equal_nan: false
       %i[diag tril triu].each { |name| scoped name, 1, k: 0 }
-      scoped :reshape, 1, shape: nil
+      # These two view operations account for most shape changes in an
+      # attention layer. Give them fixed signatures so that simple views
+      # require no positional array or keyword hash on the Ruby side.
+      if MLX.native_available?
+        reshape = native_method(:reshape)
+        Core.define_singleton_method(:reshape) do |a, dims = UNSET, shape: UNSET, stream: nil|
+          if UNSET.equal?(shape)
+            shape = UNSET.equal?(dims) ? nil : dims
+          elsif !UNSET.equal?(dims)
+            raise ArgumentError, "multiple values for shape"
+          end
+          stream ? self.stream(stream) { reshape.call(a, shape) } : reshape.call(a, shape)
+        end
+
+        %i[transpose permute_dims].each do |name|
+          transpose = native_method(name)
+          Core.define_singleton_method(name) do |a, dims = UNSET, axes: UNSET, stream: nil|
+            if UNSET.equal?(axes)
+              axes = UNSET.equal?(dims) ? nil : dims
+            elsif !UNSET.equal?(dims)
+              raise ArgumentError, "multiple values for axes"
+            end
+            stream ? self.stream(stream) { transpose.call(a, axes) } : transpose.call(a, axes)
+          end
+        end
+      end
       scoped :view, 1, dtype: nil
       scoped :flatten, 1, start_axis: 0, end_axis: -1
-      %i[transpose permute_dims].each { |name| scoped name, 1, axes: nil }
       %i[squeeze expand_dims].each { |name| scoped name, 1, axis: nil }
       scoped :moveaxis, 1, source: nil, destination: nil
       scoped :swapaxes, 1, axis1: nil, axis2: nil
@@ -114,9 +155,6 @@ module MLX
         context = super(file, fun, shapeless, metadata)
         block ? context.with(&block) : context
       end
-
-      UNSET = Object.new.freeze
-      private_constant :UNSET
 
       def arange(*args, start: UNSET, stop: UNSET, step: nil, dtype: nil, stream: nil)
         if args.last.is_a?(Dtype) || args.last.is_a?(String) || args.last.is_a?(Symbol)
@@ -337,13 +375,13 @@ module MLX
       operation :gather_qqmm, 2, scales: nil, lhs_indices: nil, rhs_indices: nil, group_size: nil,
                                  bits: nil, mode: "nvfp4", global_scale_x: nil, global_scale_w: nil,
                                  sorted_indices: false, stream: nil
-      operation :scaled_dot_product_attention, 3, scale: 1.0, mask: nil, sinks: nil, stream: nil,
-                                                  window_size: -1, force_fused: false
-      operation :gated_delta_update, 5, initial_state: nil, mask: nil, state_at: nil,
-                                        intermediate_states: false, stream: nil
-      operation :rms_norm, 1, weight: nil, eps: nil, stream: nil
-      operation :layer_norm, 1, weight: nil, bias: nil, eps: nil, stream: nil
-      operation :rope, 2, traditional: false, base: nil, scale: 1.0, offset: 0, freqs: nil, stream: nil
+      operation :scaled_dot_product_attention, %i[q k v], scale: 1.0, mask: nil, sinks: nil, stream: nil,
+                                                        window_size: -1, force_fused: false
+      operation :gated_delta_update, %i[q k v gamma beta], initial_state: nil, mask: nil, state_at: nil,
+                                                          intermediate_states: false, stream: nil
+      operation :rms_norm, %i[x], weight: nil, eps: nil, stream: nil
+      operation :layer_norm, %i[x], weight: nil, bias: nil, eps: nil, stream: nil
+      operation :rope, %i[a dims], traditional: false, base: nil, scale: 1.0, offset: 0, freqs: nil, stream: nil
 
       def get_printoptions
         PrintOptions.new(super)

@@ -4,6 +4,9 @@ module MLX
   # Python accepts both positional and named arguments for many APIs. Bind
   # the supplied values once, then let the Ruby method apply its own defaults.
   class Arguments
+    MISSING = Object.new.freeze
+    private_constant :MISSING
+
     def initialize(positional, keywords = [])
       @positional = positional
       @keywords = keywords
@@ -85,9 +88,23 @@ module MLX
       return unless binding
 
       klass.remove_method(name)
-      klass.define_method(name) do |*args, **options, &block|
-        binding.bind(args, options)
-        original.bind_call(self, *args, **options, &block)
+      if original.parameters == [[:req, :x]]
+        # Linear, normalization and many other layers take just one tensor.
+        # Avoid materializing an argument array and a keyword hash per call.
+        klass.define_method(name) do |input = MISSING, x: MISSING, &block|
+          unless MISSING.equal?(x)
+            raise ArgumentError, "multiple values for x" unless MISSING.equal?(input)
+            input = x
+          end
+          raise ArgumentError, "missing argument x" if MISSING.equal?(input)
+
+          original.bind_call(self, input, &block)
+        end
+      else
+        klass.define_method(name) do |*args, **options, &block|
+          binding.bind(args, options)
+          original.bind_call(self, *args, **options, &block)
+        end
       end
     end
 
@@ -101,6 +118,10 @@ module MLX
         owner = original.owner
         owner.remove_method(name)
         owner.define_method(name) do |*args, **options, &block|
+          # Named inputs are optional on native functions. Their own
+          # positional defaults already handle calls without keywords.
+          next original.call(*args, &block) if inputs && options.empty?
+
           binding.bind(args, options)
           original.call(*args, **options, &block)
         end

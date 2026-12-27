@@ -9,6 +9,7 @@
 - [Full Docs](https://skryl.github.io/mlx-ruby)
 - [Release notes](https://github.com/skryl/mlx-ruby/releases)
 - [Examples](https://github.com/skryl/mlx-ruby-examples)
+- [Performance](#performance)
 - [Ruby DSL Docs](https://skryl.github.io/mlx-ruby/ruby_dsl/index.html)
 - [ONNX/WebGPU Docs](https://skryl.github.io/mlx-ruby/ruby/export.html#onnx-webgpu-support)
 - [WebGPU Demo](https://skryl.github.io/mlx-ruby/demo/)
@@ -355,6 +356,21 @@ Example:
 MLX_DEFAULT_DEVICE=gpu bundle exec ruby your_script.rb
 ```
 
+## Performance
+
+After warmup, the inference code for the 0.33.0.1 gems reached
+**1.726× Python’s throughput on Linux CPU** and **1.136× on macOS Metal**. The 0.33.0 gems reached
+0.682× and 0.483×, respectively. These are geometric means across 130 small,
+fixed-shape text models, with four forward passes per evaluation.
+
+The [full MLX Ruby LM comparison with Python](https://github.com/skryl/mlx-ruby-lm/blob/main/README.md#performance)
+includes every model, synchronized latency, startup costs and generation
+with three trained checkpoints. It also links to the raw timings and the
+exact revisions tested.
+
+For core operations and example workloads, see the
+[local benchmark commands](#benchmarks-ruby-vs-python-implementations).
+
 ## Onnx/WebGPU Support
 
 MLX Ruby exposes Graph IR/ONNX/WebGPU entrypoints on `MLX::ONNX`.
@@ -498,6 +514,8 @@ MLX_STRICT_TESTS=1 MLX_TEST_TIMEOUT=30 bundle exec rake test
 ```
 
 ### Benchmarks (Ruby vs Python implementations)
+
+See [Performance](#performance) for the language model results and raw timings.
 
 List tasks:
 

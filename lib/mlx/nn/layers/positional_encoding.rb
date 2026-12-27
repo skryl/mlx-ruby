@@ -3,6 +3,8 @@
 module MLX
   module NN
     class RoPE < Module
+      attr_reader :dims, :traditional, :base, :scale
+
       def initialize(dims, traditional: false, base: 10_000.0, scale: 1.0, freqs: nil, partial_rotary_factor: nil)
         super()
         raise ArgumentError, "RoPE dims must be even" unless dims.even?
@@ -27,9 +29,45 @@ module MLX
         @scale = scale
       end
 
-      def call(x, offset: 0)
-        MLX::Core.rope(x, @dims, @traditional, @freqs ? nil : @base, @scale, offset, @freqs)
+      def freqs
+        state.fetch("freqs", @freqs)
       end
+
+      def call(x, offset: 0)
+        frequencies = freqs
+        if !training && !@traditional && !frequencies && offset.is_a?(Integer) &&
+           MLX::Core.default_device.type == :cpu && x.instance_of?(MLX::Core::Array) &&
+           !x.tracer? && x.ndim == 4 && x.shape_at(-1) == @dims && x.size.positive? &&
+           x.shape_at(2) * @dims <= CPUPhases::MAX_ELEMENTS
+          phases = CPUPhases.fetch(x.shape_at(2), @dims, @base, @scale, offset, x.dtype)
+          rotated = MLX::Core.__send__(:native_apply_rotary, x, phases)
+          return rotated if rotated
+        end
+
+        MLX::Core.rope(x, @dims, @traditional, frequencies ? nil : @base, @scale, offset, frequencies)
+      end
+
+      # The rotation of (1, 0) is (cos, sin). Ask MLX for these values to
+      # preserve its position, frequency and precision rules. Heads, queries
+      # and keys at the same positions all share these coefficients. Retain
+      # just the last table, at most 1 MiB, and no reference to model inputs.
+      module CPUPhases
+        MAX_ELEMENTS = 262_144
+
+        def self.fetch(length, dims, base, scale, offset, dtype)
+          mx = MLX::Core
+          key = [length, dims, base, scale, offset, dtype, mx.default_stream(mx.cpu)]
+          previous = @recent
+          return previous.last if previous && previous.first == key
+
+          shape = [1, length, dims / 2]
+          unit = mx.concatenate([mx.ones(shape, dtype), mx.zeros(shape, dtype)], -1)
+          phases = mx.rope(unit, dims, false, base, scale, offset)
+          @recent = [key, phases]
+          phases
+        end
+      end
+      private_constant :CPUPhases
     end
 
     class SinusoidalPositionalEncoding < Module

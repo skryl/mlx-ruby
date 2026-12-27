@@ -23,6 +23,19 @@ class Phase191PositionalEncodingParityTest < Minitest::Test
     assert_nested_close expected.to_a, actual.to_a
   end
 
+  def test_rope_configuration_and_live_frequencies
+    mx = MLX::Core
+    x = mx.ones([1, 2, 4])
+    layer = MLX::NN::RoPE.new(4, scale: 0.5)
+    assert_equal [4, false, 10_000.0, 0.5, nil],
+                 [layer.dims, layer.traditional, layer.base, layer.scale, layer.freqs]
+    frequencies = mx.array([1.0, 3.0])
+    layer.freqs = frequencies
+    assert_same frequencies, layer.freqs
+    expected = mx.rope(x, 4, false, nil, 0.5, 1, frequencies)
+    assert_equal expected.to_a, layer.call(x, offset: 1).to_a
+  end
+
   def test_sinusoidal_positional_encoding_shape_and_order
     x = MLX::Core.array([0.0, 1.0, 2.0], MLX::Core.float32)
 

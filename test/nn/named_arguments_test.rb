@@ -43,6 +43,21 @@ class NNArgumentsTest < Minitest::Test
     assert_equal rope.call(x, 2).to_a, rope.call(x: x, offset: 2).to_a
   end
 
+  def test_single_input_layers_keep_named_and_positional_contracts
+    layer = N::Linear.new(4, 2, bias: false)
+    x = M.ones([2, 4])
+    assert_equal layer.call(x).to_a, layer.call(x: x).to_a
+    assert_raises(ArgumentError) { layer.call }
+    assert_raises(ArgumentError) { layer.call(x, x: x) }
+    assert_raises(ArgumentError) { layer.call(x, x) }
+    assert_raises(ArgumentError) { layer.call(other: x) }
+    # A reader must see parameter replacement even after many forward calls.
+    layer.state["weight"] = M.ones([2, 4])
+    assert_equal [[4.0, 4.0], [4.0, 4.0]], layer.call(x).to_a
+    layer.weight = M.zeros([2, 4])
+    assert_equal 0, layer.call(x: x).sum.item
+  end
+
   def test_quantized_options_can_skip_defaults
     layer = N::QuantizedLinear.new(64, 2, bits: 8)
     assert_equal [2, 16], layer.weight.shape

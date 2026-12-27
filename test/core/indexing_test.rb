@@ -20,6 +20,57 @@ class MlxIndexingTest < Minitest::Test
     assert_raises(IndexError) { @x[:ellipsis, :ellipsis] }
   end
 
+  def test_basic_slices_normalize_ranges_and_drop_integer_axes
+    x = M.arange(48).reshape(2, 3, 4, 2)
+    assert_equal x.to_a[1][2][1], x[1, -1, 1, :all].to_a
+    assert_equal x.to_a[0][1..], x[0, 1.., :ellipsis].to_a
+    assert_equal x.to_a.map { |rows| rows.map { |row| row[1..2] } },
+      x[:ellipsis, 1...-1, :all].to_a
+    assert_equal [[0, 1, 2, 3], [4, 5, 6, 7]], @x[..-2, -40..100].to_a
+    assert_equal [3, 0], @x[:all, 3..-3].shape
+    assert_equal 11, @x[-1, -1].item
+    assert_equal 11, @x[-1, :ellipsis, -1].item
+    assert_raises(IndexError) { @x[:all, -5] }
+    assert_raises(IndexError) { @x[1, :ellipsis, 2, 3] }
+    assert_raises(IndexError) { @x[:ellipsis, 0...2, :ellipsis] }
+  end
+
+  def test_tensor_slice_assignment_honors_casts_broadcasts_and_aliasing
+    x = M.zeros([1, 2, 5, 2], M.int32)
+    before = x.dup
+    x[:ellipsis, 1...3, :all] = M.array([2.5, 3.75])
+    assert_equal M.int32, x.dtype
+    assert_equal [[0, 0], [2, 3], [2, 3], [0, 0], [0, 0]], x[0, 1].to_a
+    assert_equal 0, before.sum.item
+    x[:ellipsis, -2.., :all] = x[:ellipsis, 1...3, :all]
+    assert_equal x[0, 1, 1..2].to_a, x[0, 0, -2..].to_a
+    x[:all, :all, 1...1] = M.array([3, 5])
+    assert_equal 40, x.sum.item
+    x.freeze
+    assert_raises(FrozenError) { x[:ellipsis, 0...2, :all] = M.ones([2]) }
+  end
+
+  def test_basic_slice_and_update_preserve_gradients
+    fn = M.grad(lambda do |x|
+      block = M.zeros([2, 5])
+      block[:all, 1...4] = x[:all, 0...3]
+      block[:all, 2..].sum
+    end)
+    assert_equal [[0, 1, 1, 0], [0, 1, 1, 0]], fn.call(M.ones([2, 4])).to_a
+  end
+
+  def test_tensor_update_preserves_receiver_and_preexisting_views
+    x = M.arange(12).reshape(3, 4)
+    view = x[:all, 1...3]
+    patch = M.full([3, 2], 9)
+    assert_same x, x.__send__(:[]=, :all, 1...3, patch)
+    assert_equal [[1, 2], [5, 6], [9, 10]], view.to_a
+    assert_equal [[9, 9], [9, 9], [9, 9]], x[:all, 1...3].to_a
+    x.freeze
+    assert_raises(FrozenError) { x[:all, 1...3] = M.zeros([3, 2]) }
+    assert_equal [[9, 9], [9, 9], [9, 9]], x[:all, 1...3].to_a
+  end
+
   def test_tensor_indices_are_broadcast_and_keep_their_axes
     indices = M.array([1, 2])
     indices.define_singleton_method(:to_a) { raise "index must stay on the device" }

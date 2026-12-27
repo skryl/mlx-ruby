@@ -51,6 +51,12 @@ module MLX
     end
 
     class RMSNorm < Module
+      include WeightReader
+
+      def eps
+        @state.fetch("eps", @eps)
+      end
+
       def initialize(dims, eps: 1e-5)
         super()
         self.weight = MLX::Core.ones([dims], MLX::Core.float32)
@@ -61,7 +67,12 @@ module MLX
       end
 
       def call(x)
-        MLX::Core.rms_norm(x, weight, @eps)
+        w = weight
+        unless training
+          result = MLX::Core.__send__(:native_cpu_rms_norm, x, w, @eps)
+          return result if result
+        end
+        MLX::Core.rms_norm(x, w, @eps)
       end
     end
 

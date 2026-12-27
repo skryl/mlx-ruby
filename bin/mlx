@@ -7,7 +7,7 @@ require "mlx/extension"
 
 options = OptionParser.new do |parser|
   parser.banner = "Usage: mlx [--version] [--cmake-dir]"
-  parser.on("--version", "Print the MLX version") { puts MLX::VERSION }
+  parser.on("--version", "Print the installed MLX Ruby gem version") { puts MLX::VERSION }
   parser.on("--cmake-dir", "Print the bundled MLX CMake module directory") { puts MLX::Extension::CMakeBuild.cmake_dir }
 end
 

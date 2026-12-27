@@ -16,6 +16,8 @@ module MLX
     end
 
     class Linear < Module
+      include WeightReader
+
       def initialize(input_dims, output_dims, bias: true)
         super()
         scale = Math.sqrt(1.0 / input_dims)
@@ -25,9 +27,9 @@ module MLX
 
       def call(x)
         if state.key?("bias")
-          MLX::Core.addmm(bias, x, weight.T)
+          LinearProjection.with_bias(bias, x, weight)
         else
-          MLX::Core.matmul(x, weight.T)
+          LinearProjection.call(x, weight)
         end
       end
 

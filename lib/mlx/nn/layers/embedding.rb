@@ -3,6 +3,8 @@
 module MLX
   module NN
     class Embedding < Module
+      include WeightReader
+
       def initialize(num_embeddings, dims)
         super()
         scale = Math.sqrt(1.0 / dims)
@@ -14,7 +16,7 @@ module MLX
       end
 
       def as_linear(x)
-        MLX::Core.matmul(x, weight.T)
+        LinearProjection.call(x, weight)
       end
 
       def to_quantized(group_size: nil, bits: nil, mode: "affine", quantize_input: false)
