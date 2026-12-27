@@ -20,8 +20,9 @@ then install the gem.
     mlx --cmake-dir
 
 The version command reports the installed gem version. The directory
-contains the matching ``MLXConfig.cmake`` for custom extensions. For a
-version available only on a branch, follow the source build instructions.
+contains the matching ``MLXConfig.cmake`` for custom extensions. To install
+`0.33.0 from RubyGems <https://rubygems.org/gems/mlx/versions/0.33.0>`_
+specifically, run ``gem install mlx -v 0.33.0``.
 The gem remains installable on Ruby 3.3. GitHub Actions covers Ruby 3.4,
 4.0 and 4.1 on Linux CPU and Apple silicon Metal. On Ruby 4.1 use Bundler
 4.1.4 or newer for a source checkout.
@@ -79,8 +80,8 @@ Build from source
 Ruby Gem Source Build
 ^^^^^^^^^^^^^^^^^^^^^^
 
-For a development version, add ``--branch BRANCH_NAME`` to the clone command.
-Use ``update/mlx-0.33.0`` to try the 0.33.0 changes before they reach ``main``.
+The command below checks out ``main``. To build the source used for the
+0.33.0 gem, add ``--branch v0.33.0`` after ``git clone``.
 
 .. code-block:: shell
 
