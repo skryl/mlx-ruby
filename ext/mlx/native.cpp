@@ -7777,7 +7777,9 @@ static VALUE core_compile(int argc, VALUE* argv, VALUE) {
   }
 }
 
-static VALUE core_compile_graph(VALUE, VALUE fun) {
+static VALUE core_compile_graph(int argc, VALUE* argv, VALUE) {
+  VALUE fun, fuse;
+  rb_scan_args(argc, argv, "11", &fun, &fuse);
   if (!rb_respond_to(fun, symbol_ids().call)) {
     rb_raise(rb_eTypeError, "expected callable object");
   }
@@ -7812,7 +7814,7 @@ static VALUE core_compile_graph(VALUE, VALUE fun) {
       return arrays;
     };
     return function_wrap_vector(
-        [graph = mlx_ruby::GraphReplay(std::move(capture))](const mx::Args& inputs) mutable {
+        [graph = mlx_ruby::GraphReplay(std::move(capture), RTEST(fuse))](const mx::Args& inputs) mutable {
           return graph(inputs, compile_enabled, compile_generation);
         },
         fun);
@@ -10250,7 +10252,7 @@ extern "C" void Init_native(void) {
   rb_define_singleton_method(mCore, "compile", RUBY_METHOD_FUNC(core_compile), -1);
   rb_define_singleton_method(mCore, "compile_key", RUBY_METHOD_FUNC(core_compile_key), 1);
   rb_define_private_method(
-      rb_singleton_class(mCore), "native_compile_graph", RUBY_METHOD_FUNC(core_compile_graph), 1);
+      rb_singleton_class(mCore), "native_compile_graph", RUBY_METHOD_FUNC(core_compile_graph), -1);
   rb_define_singleton_method(mCore, "checkpoint", RUBY_METHOD_FUNC(core_checkpoint), 1);
   rb_define_singleton_method(mCore, "grad", RUBY_METHOD_FUNC(core_grad), -1);
   rb_define_singleton_method(mCore, "value_and_grad", RUBY_METHOD_FUNC(core_value_and_grad), -1);

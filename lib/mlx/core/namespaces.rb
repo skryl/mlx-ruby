@@ -42,7 +42,13 @@ module MLX
               :precompiled_cuda_kernel, :rms_norm, :rope, :scaled_dot_product_attention
 
       if Core.respond_to?(:native_compile_graph, true)
-        def self.compile_graph(fun)
+        # Replay a pure function over a flat list of tensors. Reuse only the
+        # most recent shape, dtype and stream signature. Pass changing weights
+        # explicitly. With fuse: true, MLX optimizes the graph once and may
+        # compile kernels on first evaluation. The default avoids JIT work.
+        def self.compile_graph(fun, fuse: false)
+          return Core.__send__(:native_compile_graph, fun, true) if fuse
+
           Core.__send__(:native_compile_graph, fun)
         end
       end

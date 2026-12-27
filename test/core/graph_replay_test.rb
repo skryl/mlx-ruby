@@ -59,6 +59,53 @@ class GraphReplayTest < Minitest::Test
     assert_equal [-1, 1], bias.to_a
   end
 
+  def test_fused_replay_preserves_live_parameters_and_ordered_outputs
+    calls = []
+    graph = F.compile_graph(lambda do |x, weight|
+      calls << [x.dtype, x.shape, M.compile_key(x)]
+      h = x * weight + x
+      [M.square(h), h, x, h]
+    end, fuse: true)
+    x = M.array([1.0, 3.0])
+    weight = M.array([1.0, 2.0])
+    first = graph.call(x, weight)
+    weight[0] = 4.0
+    second = graph.call(x, weight)
+    M.eval(second, first)
+    assert_equal [[4, 81], [2, 9], [1, 3], [2, 9]], first.map(&:to_a)
+    assert_equal [[25, 81], [5, 9], [1, 3], [5, 9]], second.map(&:to_a)
+    assert_equal 1, calls.size
+    graph.call(x.reshape(1, 2), weight)
+    graph.call(x.astype(M.float16), weight)
+    M.stream(M.new_stream(M.default_device)) do
+      2.times { graph.call(x, weight) }
+    end
+    graph.call(x, weight)
+    assert_equal 5, calls.size
+    assert calls.all? { |_, _, key| key.nil? }
+  end
+
+  def test_fusion_respects_disable_and_retraces_for_transforms
+    x = M.array([1.0, 2.0, 3.0])
+    calls = 0
+    eager = ->(a) { M.square(a) + a }
+    graph = F.compile_graph(->(a) { calls += 1; eager.call(a) }, fuse: true)
+    2.times { graph.call(x) }
+    assert_equal 1, calls
+    M.disable_compile
+    begin
+      2.times { assert M.array_equal(eager.call(x), graph.call(x)) }
+      assert_equal 3, calls
+    ensure
+      M.enable_compile
+    end
+    2.times { graph.call(x) }
+    assert_equal 4, calls
+    assert_equal [3, 5, 7], M.grad(->(a) { graph.call(a).sum }).call(x).to_a
+    assert M.array_equal(eager.call(x), M.vmap(graph).call(x))
+    assert_equal MLX::ONNX.export_graph_ir(eager, x), MLX::ONNX.export_graph_ir(->(a) { graph.call(a) }, x)
+  end
+
   def test_multiple_outputs_include_reordered_siblings_constants_and_inputs
     bias = M.arange(2) + 3
     graph = F.compile_graph(lambda do |x|
@@ -120,9 +167,11 @@ class GraphReplayTest < Minitest::Test
       ->(a) { a + M::Random.normal(shape: a.shape, key: M::Random.key(42)) },
       ->(_) { raise "failure" }
     ]
-    bad.each do |fn|
-      assert_raises(RuntimeError) { F.compile_graph(fn).call(x) }
-      assert_kind_of Integer, M.compile_key(x)
+    [false, true].each do |fuse|
+      bad.each do |fn|
+        assert_raises(RuntimeError) { F.compile_graph(fn, fuse: fuse).call(x) }
+        assert_kind_of Integer, M.compile_key(x)
+      end
     end
     assert_equal [3, 4], x.to_a
     calls = 0
@@ -141,10 +190,12 @@ class GraphReplayTest < Minitest::Test
     custom = M.custom_function { |x| M.square(x) }
     custom.vjp { |primals, _, _| [M.ones_like(primals[0]) * 7] }
     x = M.array([1.0, 2.0])
-    graph = F.compile_graph(custom)
-    error = assert_raises(RuntimeError) { graph.call(x) }
-    assert_match(/CustomTransforms/, error.message)
-    assert_equal [7.0, 7.0], M.grad(->(a) { graph.call(a).sum }).call(x).to_a
+    [false, true].each do |fuse|
+      graph = F.compile_graph(custom, fuse: fuse)
+      error = assert_raises(RuntimeError) { graph.call(x) }
+      assert_match(/CustomTransforms/, error.message)
+      assert_equal [7.0, 7.0], M.grad(->(a) { graph.call(a).sum }).call(x).to_a
+    end
   end
 
   def test_recording_in_another_thread_does_not_disable_compilation

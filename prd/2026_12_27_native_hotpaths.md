@@ -13,6 +13,9 @@
 - [x] Avoid a placeholder MLX scalar in the GVL handoff for arithmetic
   and matrix multiplication. A lone Ruby thread can build the graph
   directly. Keep the GVL handoff when other Ruby threads are present.
+- [x] Add optional MLX fusion to fixed-shape graph replay. Validate the
+  source graph before optimization. Exercise changing parameters, stream
+  and dtype changes, ordered outputs, tracing and disabled compilation.
 - [x] Check lazy construction in an isolated process with and without
   another Ruby thread. On Linux CPU, the original code raised the peak
   from 16 to 20 bytes before evaluation. The revised path needs no

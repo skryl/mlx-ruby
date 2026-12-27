@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <typeinfo>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -19,8 +20,9 @@
 
 namespace mlx_ruby {
 
-// Fixed-shape graph replay keeps the same eager MLX primitives and never
-// changes the process-wide compiler mode. Each invocation makes fresh nodes.
+// Fixed-shape graph replay preserves eager MLX primitives by default. A
+// caller can opt into MLX fusion without changing global compiler settings.
+// Each invocation makes fresh nodes.
 class GraphReplay {
   using Array = mlx::core::array;
   using Arrays = std::vector<Array>;
@@ -49,7 +51,7 @@ class GraphReplay {
         "BitwiseOr", "BitwiseXor", "BlockMaskedMM", "Broadcast", "BroadcastAxes",
         "Ceil", "Concatenate", "Contiguous", "Convolution", "Copy", "Cos",
         "CumSum", "Divide", "DivMod", "DynamicSlice", "DynamicSliceUpdate",
-        "Equal", "Erf", "Exp", "ExpandDims", "Expm1", "Flatten", "Floor",
+        "Equal", "Erf", "ErfInv", "Exp", "ExpandDims", "Expm1", "Flatten", "Floor",
         "FloorDivide", "FromFP8", "Full", "Gather", "GatherAxis", "GatherMM",
         "GatherQMM", "GatherQQMM", "GatedDeltaUpdate", "Greater", "GreaterEqual",
         "GroupedMM", "Hadamard", "LayerNorm", "LeftShift", "Less", "LessEqual",
@@ -88,7 +90,8 @@ class GraphReplay {
 
     // Flatten the DAG once, so replay needs only integer slots. Never hold
     // tracing placeholders, example inputs or input-dependent subgraphs.
-    Plan(Stream s, const Arrays& original, const Arrays& traced, const Arrays& outputs)
+    Plan(Stream s, const Arrays& original, const Arrays& traced, const Arrays& outputs,
+         bool fused = false)
         : stream(s) {
       std::unordered_map<uintptr_t, size_t> slots;
       std::unordered_set<uintptr_t> uncaptured;
@@ -129,7 +132,9 @@ class GraphReplay {
             continue;
           }
 
-          if (node->has_primitive() && !supported(node->primitive().name())) {
+          if (node->has_primitive() &&
+              !(fused && typeid(node->primitive()) == typeid(mlx::core::Compiled)) &&
+              !supported(node->primitive().name())) {
             throw std::invalid_argument(
                 std::string("[compile_graph] Unsupported primitive ") + node->primitive().name());
           }
@@ -202,7 +207,8 @@ class GraphReplay {
   };
 
  public:
-  explicit GraphReplay(Function fn) : fn_(std::move(fn)) {}
+  explicit GraphReplay(Function fn, bool fuse = false)
+      : fn_(std::move(fn)), fuse_(fuse) {}
 
   static bool recording() { return recording_; }
 
@@ -219,7 +225,7 @@ class GraphReplay {
     }
 
     std::shared_ptr<const Plan> recorded;
-    if (stream.device == mx::Device::cpu) {
+    if (fuse_ || stream.device == mx::Device::cpu) {
       // Use fresh, lazy copies as input markers. This preserves CPU-only
       // eager primitives such as ApplyRotary, which skip tracing inputs.
       Arrays markers;
@@ -227,13 +233,26 @@ class GraphReplay {
       for (const auto& input : inputs) {
         markers.push_back(mx::copy(input, stream));
       }
-      auto outputs = record(markers);
+      Arrays outputs;
+      if (fuse_) {
+        // Validate the original operations and captured dependencies before
+        // simplification or fusion can hide them. Use a temporary compiler
+        // so its signature cache never grows with this callable's history.
+        auto optimize = mx::compile([&](const Arrays& placeholders) {
+          auto result = record(placeholders);
+          Plan checked(stream, inputs, placeholders, result);
+          return result;
+        });
+        outputs = optimize(markers);
+      } else {
+        outputs = record(markers);
+      }
       for (const auto& marker : markers) {
         if (marker.status() != Array::Status::unscheduled) {
           throw std::invalid_argument("[compile_graph] Cannot evaluate an input while recording");
         }
       }
-      recorded = std::make_shared<Plan>(stream, inputs, markers, outputs);
+      recorded = std::make_shared<Plan>(stream, inputs, markers, outputs, fuse_);
     } else {
       // Ask MLX to run the callable on its own tracing placeholders. Return
       // only an identity to the compiler, so there is no kernel to generate.
@@ -267,6 +286,7 @@ class GraphReplay {
   inline static thread_local bool recording_ = false;
   unsigned long generation_ = 0;
   Function fn_;
+  bool fuse_;
   std::shared_ptr<const Plan> plan_;
 };
 
