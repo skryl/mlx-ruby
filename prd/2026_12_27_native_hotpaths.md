@@ -32,6 +32,9 @@
 - [x] Read a single shape axis without materializing a Ruby array. Build
   dense projections and SiLU with the same MLX primitives and retain
   ordinary dispatch for nonstandard inputs.
+- [x] Append keys and values to existing cache storage in one call with
+  prefix attention. Verify deferred reads, casts, streams, error recovery,
+  unchanged buffer identity, bounded storage and fallback on growth.
 - [x] Run the combined targeted CPU tests on Ruby 4.0.1. All 65 tests
   and 1,094 assertions passed, including the native projection checks.
   Another 61 cache, sampling and generation tests passed in Ruby LM.

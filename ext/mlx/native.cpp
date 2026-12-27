@@ -5780,6 +5780,12 @@ static VALUE core_rope(int argc, VALUE* argv, VALUE) {
   }
 }
 
+struct AttentionAppend {
+  VALUE keys;
+  VALUE values;
+  int offset;
+};
+
 static VALUE attention_impl(
     VALUE q,
     VALUE k,
@@ -5790,7 +5796,8 @@ static VALUE attention_impl(
     VALUE stream,
     VALUE window_size,
     VALUE force_fused,
-    std::optional<int> length = std::nullopt) {
+    std::optional<int> length = std::nullopt,
+    const AttentionAppend* append = nullptr) {
   try {
     std::string mask_mode;
     std::optional<mx::array> mask_arr = std::nullopt;
@@ -5805,13 +5812,44 @@ static VALUE attention_impl(
     auto sinks_v = optional_array_from_value(sinks);
     const float scale_v = NIL_P(scale) ? 1.0f : static_cast<float>(NUM2DBL(scale));
     auto stream_v = stream_or_device_from_value(stream);
+    auto query = array_from_ruby(q, std::nullopt);
+    auto keys = array_from_ruby(k, std::nullopt);
+    auto values = array_from_ruby(v, std::nullopt);
+
+    ArrayWrapper *key_cache = nullptr, *value_cache = nullptr;
+    if (append) {
+      if (RB_OBJ_FROZEN(append->keys) || RB_OBJ_FROZEN(append->values)) {
+        return Qnil;
+      }
+      TypedData_Get_Struct(append->keys, ArrayWrapper, &array_data_type, key_cache);
+      TypedData_Get_Struct(append->values, ArrayWrapper, &array_data_type, value_cache);
+      auto fits = [&](const mx::array& data, const mx::array& buffer) {
+        return data.ndim() == 4 && buffer.ndim() == 4 && data.size() &&
+            !data.is_tracer() && !buffer.is_tracer() &&
+            data.shape(0) == buffer.shape(0) && data.shape(1) == buffer.shape(1) &&
+            data.shape(3) == buffer.shape(3) &&
+            data.shape(2) <= buffer.shape(2) - append->offset;
+      };
+      if (query.ndim() != 4 || query.is_tracer() || !fits(keys, key_cache->array) ||
+          !fits(values, value_cache->array) || keys.shape(2) != values.shape(2)) {
+        return Qnil;
+      }
+      length = append->offset + keys.shape(2);
+      auto update = [&](const mx::array& buffer, const mx::array& data) {
+        auto stop = buffer.shape();
+        stop[2] = *length;
+        return mx::slice_update(
+            buffer, data, {0, 0, append->offset, 0}, std::move(stop), stream_v);
+      };
+      keys = update(key_cache->array, keys);
+      values = update(value_cache->array, values);
+    }
 
     // Keep prefix views inside the MLX graph. Ruby wrappers for these
     // views would retain the full buffers after evaluation until GC.
-    auto kv_input = [&](VALUE value, const char* name) {
-      auto x = array_from_ruby(value, std::nullopt);
+    auto kv_input = [&](mx::array& x, const char* name) {
       if (!length) {
-        return x;
+        return std::move(x);
       }
       if (x.ndim() != 4) {
         throw std::invalid_argument(
@@ -5827,11 +5865,11 @@ static VALUE attention_impl(
       return mx::slice(x, mx::Shape(4, 0), std::move(stop), stream_v);
     };
 
-    return array_wrap(
+    auto output = array_wrap(
         mxfast::scaled_dot_product_attention(
-            array_from_ruby(q, std::nullopt),
-            kv_input(k, "keys"),
-            kv_input(v, "values"),
+            query,
+            kv_input(keys, "keys"),
+            kv_input(values, "values"),
             scale_v,
             optional_int(window_size).value_or(-1),
             mask_mode,
@@ -5839,6 +5877,13 @@ static VALUE attention_impl(
             sinks_v,
             RTEST(force_fused),
             stream_v));
+    if (append) {
+      // Commit both updates only after constructing a valid attention
+      // graph. Existing slices keep their old handles, just as with []=.
+      key_cache->array = std::move(keys);
+      value_cache->array = std::move(values);
+    }
+    return output;
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -5862,6 +5907,27 @@ static VALUE core_prefix_attention(
     rb_raise(rb_eArgError, "length must be positive");
   }
   return attention_impl(q, k, v, scale, mask, sinks, stream, Qnil, Qfalse, n);
+}
+
+static VALUE core_try_prefix_update_attention(
+    VALUE, VALUE q, VALUE k, VALUE v, VALUE keys, VALUE values, VALUE offset,
+    VALUE scale, VALUE mask, VALUE sinks, VALUE stream) {
+  if (!RB_FIXNUM_P(offset) || FIX2LONG(offset) < 0 ||
+      FIX2LONG(offset) > std::numeric_limits<int>::max() || keys == values ||
+      rb_class_of(keys) != cArray || rb_class_of(values) != cArray ||
+      (!NIL_P(mask) && !RB_TYPE_P(mask, T_STRING) && !SYMBOL_P(mask) && rb_class_of(mask) != cArray) ||
+      (!NIL_P(sinks) && rb_class_of(sinks) != cArray) ||
+      mask == keys || mask == values || sinks == keys || sinks == values ||
+      mlx_ruby::GraphReplay::recording()) {
+    return Qnil;
+  }
+  for (VALUE input : {q, k, v}) {
+    if (rb_class_of(input) != cArray || input == keys || input == values) {
+      return Qnil;
+    }
+  }
+  AttentionAppend append{keys, values, FIX2INT(offset)};
+  return attention_impl(q, k, v, scale, mask, sinks, stream, Qnil, Qfalse, std::nullopt, &append);
 }
 
 static VALUE core_abs(VALUE, VALUE array) {
@@ -10050,6 +10116,9 @@ extern "C" void Init_native(void) {
       -1);
   rb_define_private_method(
       rb_singleton_class(mCore), "native_prefix_attention", RUBY_METHOD_FUNC(core_prefix_attention), 8);
+  rb_define_private_method(
+      rb_singleton_class(mCore), "native_try_prefix_update_attention",
+      RUBY_METHOD_FUNC(core_try_prefix_update_attention), 10);
   rb_define_singleton_method(mCore, "arange", RUBY_METHOD_FUNC(core_arange), -1);
   rb_define_singleton_method(
       mCore, "linspace", RUBY_METHOD_FUNC(core_linspace), 6);

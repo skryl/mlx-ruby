@@ -52,6 +52,15 @@ module MLX
           Core.__send__(:native_prefix_attention, q, k, v, length, scale, mask, sinks, stream)
         end
       end
+
+      if Core.respond_to?(:native_try_prefix_update_attention, true)
+        # Append K and V to fixed-capacity buffers and attend to their valid
+        # prefix. Return nil without modifying either buffer when the update
+        # needs growth, custom indexing or a graph transformation.
+        def self.try_prefix_update_attention!(q, k, v, keys, values, offset, scale:, mask: nil, sinks: nil, stream: nil)
+          Core.__send__(:native_try_prefix_update_attention, q, k, v, keys, values, offset, scale, mask, sinks, stream)
+        end
+      end
     end
 
     module Distributed
