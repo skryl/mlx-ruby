@@ -52,6 +52,7 @@
 #include "mlx/transforms.h"
 #include "mlx/utils.h"
 #include "mlx/version.h"
+#include "cpu_rotary.hpp"
 
 namespace mx = mlx::core;
 namespace mxfft = mlx::core::fft;
@@ -8106,6 +8107,28 @@ static VALUE core_native_linear(int argc, VALUE* argv, VALUE) {
   });
 }
 
+static VALUE core_native_apply_rotary(VALUE, VALUE x, VALUE phases) {
+  if (rb_class_of(x) != cArray || rb_class_of(phases) != cArray) {
+    return Qnil;
+  }
+  return with_mlx_errors([&]() {
+    const auto input = array_handle(x);
+    const auto table = array_handle(phases);
+    const auto stream = mx::to_stream({});
+    if (stream.device != mx::Device::cpu || input.is_tracer() || table.is_tracer() ||
+        input.ndim() != 4 || input.size() == 0 || input.shape(3) % 2 != 0 ||
+        table.ndim() != 3 || table.shape(0) != 1 ||
+        table.shape(1) != input.shape(2) || table.shape(2) != input.shape(3) ||
+        table.dtype() != input.dtype() ||
+        (input.dtype() != mx::float32 && input.dtype() != mx::float16 && input.dtype() != mx::bfloat16)) {
+      return Qnil;
+    }
+    return array_wrap(mx::array(
+        input.shape(), input.dtype(), std::make_shared<mlx_ruby::ApplyRotary>(stream),
+        {input, table}));
+  });
+}
+
 static VALUE core_native_silu(VALUE, VALUE x) {
   if (rb_class_of(x) != cArray) {
     return Qnil;
@@ -9584,6 +9607,8 @@ extern "C" void Init_native(void) {
       1);
   rb_define_private_method(
       rb_singleton_class(mCore), "native_linear", RUBY_METHOD_FUNC(core_native_linear), -1);
+  rb_define_private_method(
+      rb_singleton_class(mCore), "native_apply_rotary", RUBY_METHOD_FUNC(core_native_apply_rotary), 2);
   rb_define_private_method(
       rb_singleton_class(mCore), "native_silu", RUBY_METHOD_FUNC(core_native_silu), 1);
   rb_define_singleton_method(
