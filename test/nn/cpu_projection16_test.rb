@@ -4,24 +4,26 @@ require "stringio"
 require_relative "../support/test_helper"
 require File.join(RUBY_ROOT, "lib", "mlx")
 
-class CPUGemv16Test < Minitest::Test
+class CPUProjection16Test < Minitest::Test
   MX = MLX::Core
   NN = MLX::NN
 
-  def test_only_eligible_projections_use_the_single_vector_kernel
+  def test_only_eligible_projections_use_the_vectorized_kernel
     MX.stream(MX.cpu) do
       layer = NN::Linear.new(64, 16, bias: false).eval
       [MX.float16, MX.bfloat16].each do |dtype|
         layer.weight = data([16, 64], dtype)
-        graph = MX.export_to_dot(StringIO.new, layer.call(data([1, 64], dtype)))
-        assert_equal RUBY_PLATFORM.start_with?("x86_64-linux"), graph.include?("DenseGemv16")
-        batch = MX.export_to_dot(StringIO.new, layer.call(data([2, 64], dtype)))
-        refute_includes batch, "DenseGemv16"
+        [1, 8].each do |length|
+          graph = MX.export_to_dot(StringIO.new, layer.call(data([length, 64], dtype)))
+          assert_equal RUBY_PLATFORM.start_with?("x86_64-linux"), graph.include?("DenseProjection16")
+        end
+        mixed = MX.export_to_dot(StringIO.new, layer.call(data([1, 64], MX.float32)))
+        refute_includes mixed, "DenseProjection16"
       end
     end
   end
 
-  def test_single_vector_and_tied_embedding_match_mlx_across_tile_boundaries
+  def test_linear_and_tied_embedding_match_mlx_across_tile_boundaries
     MX.stream(MX.cpu) do
       [MX.bfloat16, MX.float16].each do |dtype|
         [[4, 8], [12, 24], [64, 16], [576, 192], [63, 8], [64, 9]].each do |width, outputs|
@@ -29,11 +31,26 @@ class CPUGemv16Test < Minitest::Test
           layer.weight = data([outputs, width], dtype)
           embedding = NN::Embedding.new(outputs, width).eval
           embedding.weight = layer.weight
-          [[width], [1, width], [1, 1, width], [2, width]].each do |shape|
+          [[width], [1, width], [1, 1, width], [2, width], [1, 8, width], [3, 5, width]].each do |shape|
             x = data(shape, dtype)
             expected = MX.matmul(x, layer.weight.T)
             check(expected, layer.call(x))
             check(expected, embedding.as_linear(x))
+          end
+        end
+      end
+    end
+  end
+
+  def test_prompt_tiles_and_noncontiguous_batch_dimensions
+    MX.stream(MX.cpu) do
+      [MX.bfloat16, MX.float16].each do |dtype|
+        layer = NN::Linear.new(64, 32, bias: false).eval
+        layer.weight = data([32, 64], dtype)
+        [7, 8, 9, 15, 16, 17, 127].each do |length|
+          x = data([length, 2, 64], dtype)
+          [x[:all, 0, :all], x.transpose(1, 0, 2), data([length, 64], dtype)].each do |input|
+            check(MX.matmul(input, layer.weight.T), layer.call(input))
           end
         end
       end
@@ -57,20 +74,22 @@ class CPUGemv16Test < Minitest::Test
     MX.stream(MX.cpu) do
       [MX.bfloat16, MX.float16].each do |dtype|
         graph = MX::Fast.compile_graph(->(x, weight) { MX.__send__(:native_linear, x, weight) })
-        x = data([1, 1, 128], dtype)
-        weight = data([24, 128], dtype)
-        cases = [
-          [x, weight],
-          [x, -weight],
-          [MX.stack([x, x], -1)[:ellipsis, 0], weight],
-          [x, MX.stack([weight, weight], -1)[:ellipsis, 0]],
-          [x, data([128, 24], dtype).T],
-          [x, MX.broadcast_to(weight[0], weight.shape)],
-          [unaligned(x), weight],
-          [x, unaligned(weight)]
-        ]
-        cases.each do |input, w|
-          check(MX.matmul(input, w.T), graph.call(input, w))
+        [1, 17].each do |length|
+          x = data([1, length, 128], dtype)
+          weight = data([24, 128], dtype)
+          cases = [
+            [x, weight],
+            [x, -weight],
+            [MX.stack([x, x], -1)[:ellipsis, 0], weight],
+            [x, MX.stack([weight, weight], -1)[:ellipsis, 0]],
+            [x, data([128, 24], dtype).T],
+            [x, MX.broadcast_to(weight[0], weight.shape)],
+            [unaligned(x), weight],
+            [x, unaligned(weight)]
+          ]
+          cases.each do |input, w|
+            check(MX.matmul(input, w.T), graph.call(input, w))
+          end
         end
       end
     end

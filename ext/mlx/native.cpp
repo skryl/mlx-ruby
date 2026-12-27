@@ -57,7 +57,7 @@
 #include "cpu_rms_norm.hpp"
 #if defined(__linux__) && defined(__x86_64__)
 #include "cpu_affine4.hpp"
-#include "cpu_gemv16.hpp"
+#include "cpu_projection16.hpp"
 #endif
 #include "graph_replay.hpp"
 
@@ -8372,7 +8372,7 @@ static VALUE core_native_linear(int argc, VALUE* argv, VALUE) {
     }
     return array_wrap(call_mx_array_without_gvl([&]() {
 #if defined(__linux__) && defined(__x86_64__)
-      return mlx_ruby::DenseGemv16::project(input, weight);
+      return mlx_ruby::DenseProjection16::project(input, weight);
 #else
       return mx::matmul(input, weight);
 #endif

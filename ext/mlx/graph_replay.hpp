@@ -45,7 +45,7 @@ class GraphReplay {
   // random state, I/O and collectives must stay out of the cache.
   static bool supported(std::string_view name) {
     static const std::unordered_set<std::string_view> names{
-        "ApplyRMSNorm", "ApplyRotary", "DenseGemv16", "PackedAffine4",
+        "ApplyRMSNorm", "ApplyRotary", "DenseProjection16", "PackedAffine4",
         "Abs", "Add", "AddMM", "And", "Arange", "ArgPartition", "ArgReduce",
         "ArgSort", "AsStrided", "AsType", "BitwiseAnd", "BitwiseInvert",
         "BitwiseOr", "BitwiseXor", "BlockMaskedMM", "Broadcast", "BroadcastAxes",
