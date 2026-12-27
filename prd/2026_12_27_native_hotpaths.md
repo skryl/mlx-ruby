@@ -16,6 +16,10 @@
 - [x] Add optional MLX fusion to fixed-shape graph replay. Validate the
   source graph before optimization. Exercise changing parameters, stream
   and dtype changes, ordered outputs, tracing and disabled compilation.
+- [x] Reuse the input slots during replay and transfer output handles to
+  Ruby directly. Check repeated inputs, shared outputs and gradients.
+  Release previous arguments if a positional or keyword conversion fails.
+  Preserve the original Ruby exception or throw.
 - [x] Check lazy construction in an isolated process with and without
   another Ruby thread. On Linux CPU, the original code raised the peak
   from 16 to 20 bytes before evaluation. The revised path needs no

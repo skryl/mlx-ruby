@@ -35,6 +35,58 @@ class NativeGraphTest < Minitest::Test
     end
   end
 
+  def test_function_argument_failures_preserve_ruby_exceptions_and_throws
+    mx = MLX::Core
+    graph = mx.native_compile(->(a, b) { a + b })
+    x = mx.ones([2])
+    invalid = Object.new
+    failure = ArgumentError.new("bad tensor")
+    invalid.define_singleton_method(:__mlx_array__) { raise failure }
+    assert_same failure, assert_raises(ArgumentError) { graph.call(x, invalid) }
+    aborted = Object.new
+    aborted.define_singleton_method(:__mlx_array__) { throw :cancelled, 42 }
+    assert_equal 42, catch(:cancelled) { graph.call(x, aborted) }
+    assert_equal [2, 2], graph.call(x, x).to_a
+  end
+
+  def test_failed_conversions_release_previous_positional_and_keyword_tensors
+    env = { "DEVICE" => "cpu", "MLX_DEFAULT_DEVICE" => "cpu" }
+    out, err, status = Open3.capture3(env, RbConfig.ruby, "-I#{RUBY_ROOT}/lib", "-e", <<~'RUBY')
+      require "mlx"
+      require "tmpdir"
+      mx = MLX::Core
+      graph = mx.native_compile(->(a, b) { a + b })
+      invalid = Object.new
+      invalid.define_singleton_method(:__mlx_array__) { raise ArgumentError, "bad tensor" }
+      Dir.mktmpdir do |dir|
+        path = File.join(dir, "fn.mlxfn")
+        sample = mx.ones([2])
+        mx.export_function(path, ->(a, b:, c:) { a + b + c }, sample, b: sample, c: sample)
+        imported = mx.import_function(path)
+        attempt = lambda do |i|
+          large = mx.ones([65_536])
+          mx.eval(large)
+          if i.even?
+            graph.call(large, invalid)
+          else
+            imported.call(sample, b: large, c: invalid)
+          end
+          raise "expected a conversion error"
+        rescue ArgumentError, TypeError
+          nil
+        end
+        GC.start
+        before = mx.get_active_memory
+        12.times { |i| attempt.call(i) }
+        mx.synchronize
+        GC.start
+        puts mx.get_active_memory - before
+      end
+    RUBY
+    assert status.success?, err
+    assert_operator Integer(out), :<, 1_048_576
+  end
+
   def test_native_operators_capture_both_arrays_before_later_assignments
     x = MLX::Core.array([6.0, 10.0])
     y = Class.new(MLX::Core::Array).new([2.0, 5.0])

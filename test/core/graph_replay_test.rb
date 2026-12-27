@@ -121,6 +121,26 @@ class GraphReplayTest < Minitest::Test
     end
   end
 
+  def test_shared_inputs_outputs_and_array_conversion_stay_independent
+    x = M.array([1.0, 2.0])
+    operand = Object.new
+    calls = 0
+    operand.define_singleton_method(:__mlx_array__) { calls += 1; x }
+    fn = ->(a, b, c) { h = a + b; [a, h, h * h, h * c, h] }
+    [M.native_compile(fn), F.compile_graph(fn)].each do |graph|
+      result = graph.call(x, operand, 3.0)
+      result.last[0] = -1
+      GC.start
+      assert_equal [[1, 2], [2, 4], [4, 16], [6, 12], [-1, 4]], result.map(&:to_a)
+      assert_equal [1, 2], x.to_a
+      assert_equal [[1, 2], [2, 4], [4, 16], [6, 12], [2, 4]], graph.call(x, x, 3.0).map(&:to_a)
+    end
+    assert_equal 2, calls
+    value, grads = M.native_value_and_grad(->(a, b) { (a * b).sum }, [0, 1]).call(x, x)
+    assert_equal 5, value.item
+    assert_equal [[1, 2], [1, 2]], grads.map(&:to_a)
+  end
+
   def test_gradient_vmap_and_export_use_the_original_function
     x = M.array([1.0, 2.0, 3.0])
     eager = ->(a) { M.square(a) + a }

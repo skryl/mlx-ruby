@@ -170,8 +170,12 @@ class GraphReplay {
 
     Arrays run(const Arrays& inputs) const {
       Arrays values;
-      values.reserve(count);
-      values.insert(values.end(), inputs.begin(), inputs.end());
+      // Input slots already have an owning vector for the entire call.
+      // Only store intermediate values and constants here.
+      values.reserve(count - inputs.size());
+      auto read = [&](size_t slot) -> const Array& {
+        return slot < inputs.size() ? inputs[slot] : values[slot - inputs.size()];
+      };
       for (const auto& op : steps) {
         if (op.constant) {
           values.push_back(*op.constant);
@@ -180,7 +184,7 @@ class GraphReplay {
         Arrays args;
         args.reserve(op.inputs.size());
         for (auto i : op.inputs) {
-          args.push_back(values[i]);
+          args.push_back(read(i));
         }
         if (op.outputs.size() == 1) {
           const auto& out = op.outputs[0];
@@ -200,7 +204,7 @@ class GraphReplay {
       Arrays result;
       result.reserve(returns.size());
       for (auto i : returns) {
-        result.push_back(values[i]);
+        result.push_back(read(i));
       }
       return result;
     }
