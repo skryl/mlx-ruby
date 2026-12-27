@@ -60,6 +60,10 @@
 - [x] Decode 4-bit affine weights across multiple input rows on x86-64
   Linux CPU. Match MLX's reduction order, retain strided and unaligned
   view support and check asynchronous reads, transforms and live weights.
+- [x] Process four independent 4-bit output channels together for a
+  single token. Share weights across 32 input rows for longer prompts.
+  Verify 127-token prefill and single-token decoding on SmolLM and
+  Qwen3 with exact cache contents and logits.
 - [x] Apply bias-free half-precision linear and tied embedding projections
   with SSE2 on Linux x86-64. Share weights across prompt rows while
   preserving the float32 reduction order for each output. Check all
@@ -76,7 +80,7 @@
   and configuration data. Check parameter replacement, in-place writes,
   changes to child lists, singleton methods and Ruby GC compaction.
 - [x] Run the combined targeted checks with Ruby 4.0.1 on Linux CPU.
-  All 201 tests and 3,493 assertions passed, including the generated
+  All 209 tests and 4,322 assertions passed, including the generated
   parity test inventory. A separate compaction check with the failing
   Metal run's seed passed all six activation tests on CPU.
 
