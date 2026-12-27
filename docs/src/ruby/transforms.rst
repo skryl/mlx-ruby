@@ -16,8 +16,8 @@ arguments and keep track of any other values captured by the function.
 Replaying a fixed-shape function
 -------------------------------
 
-Use ``MLX::Core::Fast.compile_graph(callable)`` to reuse a pure computation
-without generating a fused kernel. The first call records ordinary MLX
+Use ``MLX::Core::Fast.compile_graph(callable, fuse: false)`` to reuse
+a pure computation. By default the first call records ordinary MLX
 operations. Subsequent calls rebuild lazy arrays from the saved operations
 and the new inputs. The caller still chooses when to evaluate the output.
 
@@ -38,10 +38,16 @@ default stream. Changing the signature records the callable again.
 Captured tensors and Ruby values are constants for that signature.
 Gradients, vectorization and export trace the original function.
 
+Pass ``fuse: true`` to have MLX optimize and fuse the operations before
+recording the graph. This can help on Metal when the same shapes occur
+many times. It adds work on the first call and can change floating-point
+rounding. Both modes respect the current compilation setting and leave
+the global mode unchanged.
+
 Keep the callable free of side effects. Avoid reading array values,
 changing state, drawing random samples or using custom kernels inside
 the graph. Unsupported primitives raise while recording. Use
-``MLX::Core.compile`` for fused kernels or structured inputs and outputs.
+``MLX::Core.compile`` for structured inputs and outputs.
 
 ``MLX::Core.compile_key(x)`` extends the generation check to plain MLX
 arrays on either device, including integer token IDs. It returns ``nil``
