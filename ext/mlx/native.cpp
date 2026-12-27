@@ -7624,9 +7624,16 @@ static VALUE core_async_eval(int argc, VALUE* argv, VALUE) {
   }
 }
 
+// MLX chooses the compile mode when it creates a callable. Keep cached
+// activation functions in sync with later explicit mode changes. These
+// flags are accessed only by Ruby methods holding the GVL.
+static bool activation_compile_enabled = true;
+static unsigned long activation_compile_generation = 0;
+
 static VALUE core_disable_compile(VALUE) {
   try {
     mx::disable_compile();
+    activation_compile_enabled = false;
     return Qnil;
   } catch (const std::exception& error) {
     raise_std_exception(error);
@@ -7637,6 +7644,8 @@ static VALUE core_disable_compile(VALUE) {
 static VALUE core_enable_compile(VALUE) {
   try {
     mx::enable_compile();
+    activation_compile_enabled = true;
+    ++activation_compile_generation;
     return Qnil;
   } catch (const std::exception& error) {
     raise_std_exception(error);
@@ -8129,15 +8138,41 @@ static VALUE core_native_apply_rotary(VALUE, VALUE x, VALUE phases) {
   });
 }
 
+static bool fuse_gpu_activation(const mx::array& input) {
+  return activation_compile_enabled &&
+      mx::default_device().type == mx::Device::gpu && !input.is_tracer() &&
+      mx::issubdtype(input.dtype(), mx::floating);
+}
+
 static VALUE core_native_silu(VALUE, VALUE x) {
   if (rb_class_of(x) != cArray) {
     return Qnil;
   }
   return with_mlx_errors([&]() {
     auto input = array_handle(x);
+    if (fuse_gpu_activation(input)) {
+      // A captureless function has a stable cache identity in MLX.
+      using Arrays = std::vector<mx::array>;
+      auto fused = mx::compile(
+          [](const Arrays& args) {
+            return Arrays{mx::multiply(args[0], mx::sigmoid(args[0]))};
+          },
+          true);
+      auto result = fused({input});
+      return array_wrap(std::move(result.front()));
+    }
     auto sigmoid = mx::sigmoid(input);
     return array_wrap(call_mx_array_without_gvl(
         [&]() { return mx::multiply(input, sigmoid); }));
+  });
+}
+
+static VALUE core_activation_compile_key(VALUE, VALUE x) {
+  if (rb_class_of(x) != cArray) {
+    return Qnil;
+  }
+  return with_mlx_errors([&]() -> VALUE {
+    return fuse_gpu_activation(array_handle(x)) ? ULONG2NUM(activation_compile_generation) : Qnil;
   });
 }
 
@@ -9611,6 +9646,8 @@ extern "C" void Init_native(void) {
       rb_singleton_class(mCore), "native_apply_rotary", RUBY_METHOD_FUNC(core_native_apply_rotary), 2);
   rb_define_private_method(
       rb_singleton_class(mCore), "native_silu", RUBY_METHOD_FUNC(core_native_silu), 1);
+  rb_define_private_method(
+      rb_singleton_class(mCore), "activation_compile_key", RUBY_METHOD_FUNC(core_activation_compile_key), 1);
   rb_define_singleton_method(
       mCore, "config_get", RUBY_METHOD_FUNC(core_config_get), 2);
   rb_define_singleton_method(

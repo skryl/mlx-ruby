@@ -136,6 +136,27 @@ module MLX
       end
     end
 
+    # Fuse elementwise GPU operations across input sizes. Keep the original
+    # methods for CPU inference, custom operands and traces such as grad and
+    # export. MLX caches a separate graph for each stream, dtype and rank.
+    if Core.respond_to?(:activation_compile_key, true)
+      %i[relu2 relu6 softsign log_sigmoid gelu gelu_approx gelu_fast_approx selu mish hardswish].each do |name|
+        original = method(name)
+        generation = compiled = nil
+        singleton_class.remove_method(name)
+        define_singleton_method(name) do |x|
+          key = Core.__send__(:activation_compile_key, x)
+          next original.call(x) unless key
+
+          if generation != key
+            compiled = Core.native_compile(original, nil, nil, true)
+            generation = key
+          end
+          compiled.call(x)
+        end
+      end
+    end
+
     class GLU < Module
       def initialize(axis = -1)
         super()
