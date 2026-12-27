@@ -21,6 +21,7 @@ class PackedAffine4 final : public mlx::core::Primitive {
   using Array = mlx::core::array;
   using Arrays = std::vector<Array>;
   static constexpr int tile = 8;
+  static constexpr int prompt_tile = 32;
 
  public:
   explicit PackedAffine4(std::shared_ptr<Primitive> original)
@@ -53,19 +54,21 @@ class PackedAffine4 final : public mlx::core::Primitive {
     const int k = inputs[0].shape(-1);
     const auto rows = inputs[0].size() / k;
     const auto cols = inputs[1].shape(0);
-    Array scratch({rows == 1 ? 1 : tile, k}, mx::float32, nullptr, {});
+    const int block = rows == 1 ? 1 : (rows >= prompt_tile ? prompt_tile : tile);
+    Array scratch({block, k}, mx::float32, nullptr, {});
     scratch.set_data(mx::allocator::malloc(scratch.nbytes()));
     auto* work = scratch.data<float>();
     encoder.add_temporary(std::move(scratch));
     encoder.dispatch(
-        [work, rows, cols, k,
+        [work, rows, cols, k, block,
          x = Array::unsafe_weak_copy(inputs[0]),
          w = inputs[1].data<uint32_t>(),
          scales = Array::unsafe_weak_copy(inputs[2]),
          biases = Array::unsafe_weak_copy(inputs[3]),
          result = Array::unsafe_weak_copy(out)]() mutable {
           auto apply = [&]<typename T>() {
-            auto kernel = rows == 1 ? multiply<1, T> : multiply<tile, T>;
+            auto kernel = block == 1 ? multiply<1, T> :
+                (block == prompt_tile ? multiply<prompt_tile, T> : multiply<tile, T>);
             kernel(x.data<T>(), w, scales.data<T>(), biases.data<T>(),
                    result.data<T>(), rows, cols, k, work);
           };
@@ -136,6 +139,13 @@ class PackedAffine4 final : public mlx::core::Primitive {
 #endif
     for (size_t row = 0; row < m; row += Rows) {
       const auto valid = std::min(Rows, m - row);
+      if constexpr (Rows == prompt_tile) {
+        // Avoid filling a wide tile with mostly padding at the end.
+        if (valid <= Rows / 2) {
+          return multiply<tile, T>(
+              input, weight, scales, biases, result + row * n, valid, n, k, work);
+        }
+      }
       if (valid != Rows) {
         std::fill(work, work + Rows * k, 0.0f);
       }

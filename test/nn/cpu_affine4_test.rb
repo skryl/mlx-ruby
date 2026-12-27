@@ -32,7 +32,7 @@ class CPUAffine4Test < Minitest::Test
       [MX.float16, MX.bfloat16].each do |dtype|
         [64, 192, 576].each do |width|
           layer = quantized_linear(width, 11, dtype)
-          [1, 2, 7, 8, 9, 16, 17, 127].each do |n|
+          [1, 2, 7, 8, 9, 16, 17, 31, 32, 33, 48, 49, 64, 127].each do |n|
             x = input([1, n, width], dtype)
             expected = reference(layer, x)
             y = layer.call(x)
