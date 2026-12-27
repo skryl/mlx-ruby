@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <cstdlib>
 #include <exception>
 #include <fstream>
 #include <functional>
@@ -7626,15 +7627,15 @@ static VALUE core_async_eval(int argc, VALUE* argv, VALUE) {
 }
 
 // MLX chooses the compile mode when it creates a callable. Keep cached
-// activation functions in sync with later explicit mode changes. These
+// GPU functions in sync with later explicit mode changes. These
 // flags are accessed only by Ruby methods holding the GVL.
-static bool activation_compile_enabled = true;
-static unsigned long activation_compile_generation = 0;
+static bool gpu_compile_enabled = std::getenv("MLX_DISABLE_COMPILE") == nullptr;
+static unsigned long gpu_compile_generation = 0;
 
 static VALUE core_disable_compile(VALUE) {
   try {
     mx::disable_compile();
-    activation_compile_enabled = false;
+    gpu_compile_enabled = false;
     return Qnil;
   } catch (const std::exception& error) {
     raise_std_exception(error);
@@ -7645,8 +7646,8 @@ static VALUE core_disable_compile(VALUE) {
 static VALUE core_enable_compile(VALUE) {
   try {
     mx::enable_compile();
-    activation_compile_enabled = true;
-    ++activation_compile_generation;
+    gpu_compile_enabled = true;
+    ++gpu_compile_generation;
     return Qnil;
   } catch (const std::exception& error) {
     raise_std_exception(error);
@@ -8118,11 +8119,13 @@ static VALUE core_native_linear(int argc, VALUE* argv, VALUE) {
 }
 
 static VALUE core_native_cpu_rms_norm(VALUE, VALUE x, VALUE weight, VALUE eps) {
-  if (rb_class_of(x) != cArray || rb_class_of(weight) != cArray ||
-      mx::default_device().type != mx::Device::cpu) {
+  if (rb_class_of(x) != cArray || rb_class_of(weight) != cArray) {
     return Qnil;
   }
   return with_mlx_errors([&]() {
+    if (mx::default_device().type != mx::Device::cpu) {
+      return Qnil;
+    }
     const auto input = array_handle(x);
     const auto w = array_handle(weight);
     if (input.is_tracer() || w.is_tracer() || input.ndim() == 0 || input.size() == 0 ||
@@ -8162,8 +8165,8 @@ static VALUE core_native_apply_rotary(VALUE, VALUE x, VALUE phases) {
   });
 }
 
-static bool fuse_gpu_activation(const mx::array& input) {
-  return activation_compile_enabled &&
+static bool can_compile_on_gpu(const mx::array& input) {
+  return gpu_compile_enabled &&
       mx::default_device().type == mx::Device::gpu && !input.is_tracer() &&
       mx::issubdtype(input.dtype(), mx::floating);
 }
@@ -8174,7 +8177,7 @@ static VALUE core_native_silu(VALUE, VALUE x) {
   }
   return with_mlx_errors([&]() {
     auto input = array_handle(x);
-    if (fuse_gpu_activation(input)) {
+    if (can_compile_on_gpu(input)) {
       // A captureless function has a stable cache identity in MLX.
       using Arrays = std::vector<mx::array>;
       auto fused = mx::compile(
@@ -8191,12 +8194,12 @@ static VALUE core_native_silu(VALUE, VALUE x) {
   });
 }
 
-static VALUE core_activation_compile_key(VALUE, VALUE x) {
+static VALUE core_gpu_compile_key(VALUE, VALUE x) {
   if (rb_class_of(x) != cArray) {
     return Qnil;
   }
   return with_mlx_errors([&]() -> VALUE {
-    return fuse_gpu_activation(array_handle(x)) ? ULONG2NUM(activation_compile_generation) : Qnil;
+    return can_compile_on_gpu(array_handle(x)) ? ULONG2NUM(gpu_compile_generation) : Qnil;
   });
 }
 
@@ -9672,8 +9675,8 @@ extern "C" void Init_native(void) {
       rb_singleton_class(mCore), "native_cpu_rms_norm", RUBY_METHOD_FUNC(core_native_cpu_rms_norm), 3);
   rb_define_private_method(
       rb_singleton_class(mCore), "native_silu", RUBY_METHOD_FUNC(core_native_silu), 1);
-  rb_define_private_method(
-      rb_singleton_class(mCore), "activation_compile_key", RUBY_METHOD_FUNC(core_activation_compile_key), 1);
+  rb_define_singleton_method(
+      mCore, "gpu_compile_key", RUBY_METHOD_FUNC(core_gpu_compile_key), 1);
   rb_define_singleton_method(
       mCore, "config_get", RUBY_METHOD_FUNC(core_config_get), 2);
   rb_define_singleton_method(

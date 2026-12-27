@@ -15,7 +15,7 @@ class ActivationFusionTest < Minitest::Test
       input = x.reshape(shape)
       custom = input.dup
       custom.define_singleton_method(:marker) { true }
-      assert_nil M.__send__(:activation_compile_key, custom)
+      assert_nil M.gpu_compile_key(custom)
       ACTIVATIONS.each do |name|
         expected = N.public_send(name, custom)
         result = N.public_send(name, x: input)
@@ -27,29 +27,37 @@ class ActivationFusionTest < Minitest::Test
 
   def test_compile_eligibility_respects_device_and_global_mode
     x = M.ones([2, 3])
-    if M.default_device.type == :gpu
-      refute_nil M.__send__(:activation_compile_key, x)
+    gpu = M.default_device.type == :gpu
+    was_disabled = gpu ? M.gpu_compile_key(x).nil? : ENV.key?("MLX_DISABLE_COMPILE")
+    M.enable_compile
+    key = M.gpu_compile_key(x)
+    if gpu
+      assert_kind_of Integer, key
+      assert_equal key, M.gpu_compile_key(x)
     else
-      assert_nil M.__send__(:activation_compile_key, x)
+      assert_nil key
     end
-    assert_nil M.__send__(:activation_compile_key, M.array([1, 2, 3]))
-    assert_nil M.__send__(:activation_compile_key, 1.0)
-    assert_nil M.__send__(:activation_compile_key, Class.new(M::Array).new([1.0]))
+    assert_nil M.gpu_compile_key(M.array([1, 2, 3]))
+    assert_nil M.gpu_compile_key(1.0)
+    assert_nil M.gpu_compile_key(Class.new(M::Array).new([1.0]))
     M.disable_compile
     begin
-      assert_nil M.__send__(:activation_compile_key, x)
+      assert_nil M.gpu_compile_key(x)
       expected = N.gelu(x)
     ensure
       M.enable_compile
     end
+    refute_equal key, M.gpu_compile_key(x) if key
     assert M.allclose(expected, N.gelu(x))
+  ensure
+    M.disable_compile if was_disabled
   end
 
   def test_tracing_keeps_elementwise_operations_visible
     x = M.array([-1.0, 0.0, 1.0])
     trace_keys = []
     f = lambda do |a|
-      trace_keys << M.__send__(:activation_compile_key, a)
+      trace_keys << M.gpu_compile_key(a)
       N.gelu(a)
     end
     gradient = M.grad(->(a) { f.call(a).sum }).call(x)
