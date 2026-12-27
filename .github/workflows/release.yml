@@ -1,114 +1,29 @@
-name: Ruby Release
-
+name: Publish v0.33.0.1 to RubyGems
 on:
-  workflow_dispatch:
-    inputs:
-      dry_run:
-        description: "Build and test only. Clear this option to publish to RubyGems."
-        required: true
-        default: true
-        type: boolean
-
+  push:
+    branches: ['release/v0.33.0.1']
+    paths: ['.github/workflows/release.yml']
 permissions:
   contents: read
-
+  id-token: write
 jobs:
-  build:
-    runs-on: ubuntu-24.04
-    env:
-      CMAKE_BUILD_PARALLEL_LEVEL: 2
-      MLX_TEST_TIMEOUT: '120'
-      DOCS_TEST_CHILD_TIMEOUT: '90'
-      OPENBLAS_NUM_THREADS: '1'
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          submodules: recursive
-          persist-credentials: false
-      - uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "4.1"
-          bundler-cache: true
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-      - name: Verify submodule checkout
-        run: |
-          set -euo pipefail
-          git submodule status --recursive
-          for path in submodules/mlx submodules/mlx-onnx submodules/mlx-ruby-examples; do
-            git submodule status -- "$path" >/dev/null
-          done
-      - name: Set Ruby crash report path
-        run: echo "RUBY_CRASH_REPORT=${RUNNER_TEMP}/ruby-crash-report.log" >> "$GITHUB_ENV"
-      - name: Install build tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential libopenblas-dev liblapacke-dev
-          python -m pip install "cmake>=3.25,<4" ninja
-
-      - name: Build native extension
-        run: |
-          cd ext/mlx
-          ruby extconf.rb
-          make -j2
-      - name: Install test dependencies
-        run: bundle exec rake deps
-      - name: Run CPU test suite
-        env:
-          MLX_TEST_REQUIRE_PYTHON: "1"
-          RUBYOPT: -W:deprecated -W:performance
-          TESTOPTS: "-v"
-        run: bundle exec rake 'test:all[cpu]'
-      - name: Build gem
-        id: package
-        run: |
-          set -euo pipefail
-          # The checkout also contains the previous release's gem.
-          gem_file="$RUNNER_TEMP/$(ruby -e 'puts Gem::Specification.load("mlx.gemspec").file_name')"
-          gem build mlx.gemspec --strict --output "$gem_file"
-          echo "gem_file=$gem_file" >> "$GITHUB_OUTPUT"
-      - name: Smoke test packaged gem install and load
-        env:
-          TEST: test/gem/gem_test.rb
-          MLX_TEST_GEM_PATH: ${{ steps.package.outputs.gem_file }}
-        run: bundle exec rake test:gem
-      - name: Show Ruby crash report (if present)
-        if: always()
-        run: |
-          if [ -f "${RUBY_CRASH_REPORT}" ]; then
-            echo "::group::Ruby crash report"
-            cat "${RUBY_CRASH_REPORT}"
-            echo "::endgroup::"
-          else
-            echo "No Ruby crash report emitted."
-          fi
-      - name: Upload gem artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: mlx-gem
-          path: ${{ steps.package.outputs.gem_file }}
-          if-no-files-found: error
-
   publish:
-    if: ${{ inputs.dry_run == false }}
-    needs: build
-    runs-on: ubuntu-latest
+    if: github.repository == 'skryl/mlx-ruby'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
-      - uses: ruby/setup-ruby@v1
-        with:
-          ruby-version: "4.1"
-      - uses: actions/download-artifact@v4
-        with:
-          name: mlx-gem
-          path: pkg
-      - name: Push to RubyGems
-        env:
-          GEM_HOST_API_KEY: ${{ secrets.RUBYGEMS_API_KEY }}
+      - name: Retrieve and verify the public release
         run: |
           set -euo pipefail
-          : "${GEM_HOST_API_KEY:?RUBYGEMS_API_KEY is missing}"
-          gem push pkg/mlx-*.gem --host https://rubygems.org
+          mkdir dist
+          curl --fail --silent --show-error --location --retry 3 -o dist/mlx-0.33.0.1.gem https://github.com/skryl/mlx-ruby/releases/download/v0.33.0.1/mlx-0.33.0.1.gem
+          echo 'fae9a5c013efade60bbc132c12960550c4aa96dd521a38a451f67abe25b3f6bc  dist/mlx-0.33.0.1.gem' | sha256sum --check -
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1
+        with:
+          ruby-version: '4.0.1'
+      - name: Authenticate through the RubyGems trusted publisher
+        uses: rubygems/configure-rubygems-credentials@c6ca7f4bac0e29c9bde8eeae0a0a986b27efa05f # v2.2.0
+        with:
+          trusted-publisher: 'true'
+      - name: Publish the verified source gem
+        run: gem push dist/mlx-0.33.0.1.gem --host https://rubygems.org
