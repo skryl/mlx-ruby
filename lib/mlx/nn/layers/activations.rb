@@ -81,9 +81,20 @@ module MLX
       end
 
       def gelu_approx(x)
-        x3 = MLX::Core.power(x, 3.0)
-        inner = MLX::Core.multiply(Math.sqrt(2.0 / Math::PI), MLX::Core.add(x, MLX::Core.multiply(0.044715, x3)))
-        MLX::Core.multiply(0.5, MLX::Core.multiply(x, MLX::Core.add(1.0, MLX::Core.tanh(inner))))
+        # The tanh saturates outside [-10, 10]. Trace its derivative with
+        # bounded inputs so the half-precision cubic cannot produce inf * 0.
+        tracing = x.is_a?(Core::Array) && x.tracer?
+        t = tracing ? Core.clip(x, -10, 10) : x
+        cubic = Core.multiply(0.044715, Core.power(t, 3.0))
+        inner = Core.multiply(Math.sqrt(2.0 / Math::PI), Core.add(t, cubic))
+        gate = Core.add(1.0, Core.tanh(inner))
+        half = Core.multiply(0.5, x)
+        return Core.multiply(half, gate) unless tracing
+
+        # Carry the value and the two gradient terms separately, as in MLX.
+        fixed = Core.stop_gradient(gate)
+        correction = Core.multiply(Core.multiply(0.5, t), Core.subtract(gate, fixed))
+        Core.add(Core.multiply(half, fixed), correction)
       end
 
       def gelu_fast_approx(x)

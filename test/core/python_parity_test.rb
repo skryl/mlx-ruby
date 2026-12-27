@@ -298,6 +298,14 @@ class PythonParityTest < Minitest::Test
     end
   end
 
+  def test_approximate_gelu_half_precision_extremes
+    compare do
+      x = M.array([-65_504, -512, -255, 0, 255, 512, 65_504], M.float16)
+      check(:gelu_approx, x, namespace: :nn)
+      check(:gelu_approx_gradient, x, M.array([1, 2, 3, 4, 3, 2, 1], M.float16), namespace: :training)
+    end
+  end
+
   def test_gradients_and_optimizer_state_across_steps
     compare do
       x = M.array([[0.5, -0.25, 2.0], [1.25, -0.5, 0.125]])
@@ -470,6 +478,9 @@ class PythonParityTest < Minitest::Test
 
   def training(name, value, gradient, **options)
     return seeded { checkpointed_steps(value, gradient) } if name == :checkpointed_steps
+    if name == :gelu_approx_gradient
+      return M.grad(->(a) { (MLX::NN.gelu_approx(a) * gradient).sum }).call(value)
+    end
     if name == :value_and_grad
       loss = ->(w, x) { MLX::NN.silu(M.matmul(x, w.T)).square.mean }
       return M.value_and_grad(loss, argnums: [0, 1]).call(value, gradient)

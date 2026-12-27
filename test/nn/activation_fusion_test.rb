@@ -59,4 +59,14 @@ class ActivationFusionTest < Minitest::Test
     assert_operator trace_keys.length, :>=, 2
     assert trace_keys.all?(&:nil?)
   end
+
+  def test_approximate_gelu_keeps_half_precision_values_and_gradients_finite
+    x = M.array([-65_504, -512, -255, 0, 255, 512, 65_504], M.float16)
+    layer = N::GELU.new("tanh")
+    result = layer.call(x)
+    gradient = M.grad(->(input) { layer.call(input).sum }).call(x)
+    assert_equal M.float16, result.dtype
+    assert_equal [0, 0, 0, 0, 255, 512, 65_504], result.to_a
+    assert_equal [0, 0, 0, 0.5, 1, 1, 1], gradient.to_a
+  end
 end
