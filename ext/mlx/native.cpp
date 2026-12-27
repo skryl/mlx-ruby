@@ -2257,6 +2257,12 @@ static VALUE array_ndim(VALUE self) {
   return INT2NUM(static_cast<int>(wrapper->array.ndim()));
 }
 
+static VALUE array_tracer_p(VALUE self) {
+  ArrayWrapper* wrapper = nullptr;
+  TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
+  return wrapper->array.is_tracer() ? Qtrue : Qfalse;
+}
+
 static VALUE array_size(VALUE self) {
   ArrayWrapper* wrapper = nullptr;
   TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
@@ -9617,6 +9623,7 @@ extern "C" void Init_native(void) {
   rb_define_alloc_func(cArray, array_alloc);
   rb_define_method(cArray, "initialize", RUBY_METHOD_FUNC(array_initialize), -1);
   rb_define_method(cArray, "ndim", RUBY_METHOD_FUNC(array_ndim), 0);
+  rb_define_method(cArray, "tracer?", RUBY_METHOD_FUNC(array_tracer_p), 0);
   rb_define_method(cArray, "size", RUBY_METHOD_FUNC(array_size), 0);
   rb_define_method(cArray, "shape", RUBY_METHOD_FUNC(array_shape), 0);
   rb_define_method(cArray, "shape_at", RUBY_METHOD_FUNC(array_shape_at), 1);

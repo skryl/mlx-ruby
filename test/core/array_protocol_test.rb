@@ -11,6 +11,25 @@ class ArrayProtocolTest < Minitest::Test
     @x = M::Array.new([1, 2, 3], dtype: M.int32)
   end
 
+  def test_tracer_identifies_inputs_during_transforms_without_evaluating_them
+    x = M.array([2.0, 3.0])
+    refute x.tracer?
+    refute (x + x).tracer?
+    square = lambda do |a|
+      assert a.tracer?
+      result = a * a
+      assert result.tracer?
+      result
+    end
+    assert_equal [4, 6], M.grad(->(a) { square.call(a).sum }).call(x).to_a
+    assert_equal [4, 9], M.vmap(square).call(x).to_a
+    assert_equal MLX::ONNX.export_graph_ir(->(a) { a * a }, x), MLX::ONNX.export_graph_ir(square, x)
+    events = []
+    M.export_function(events.method(:<<), square, x)
+    refute_empty events
+    refute x.tracer?
+  end
+
   def test_integer_division_at_zero_and_signed_limits
     [8, 16, 32, 64].each do |bits|
       [true, false].each do |signed|
