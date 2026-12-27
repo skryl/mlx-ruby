@@ -318,12 +318,10 @@ module MLX
       def method_missing(name, *args, &block)
         return super if READ_ONLY_WRITERS.include?(name)
 
-        method_name = name.to_s
-        if method_name.match?(/\A[[:alpha:]_]\w*=\z/) && args.size == 1
-          key = method_name[0...-1]
-          return assign_member(key, args.first)
-        end
-
+        # Inference reads a layer's parameters and children many times per
+        # token. Symbol#name returns a frozen string that we can look up in
+        # the live hash without allocating or parsing a writer name.
+        method_name = name.name
         if args.empty? && block.nil?
           return @state[method_name] if @state.key?(method_name)
 
@@ -331,6 +329,8 @@ module MLX
 
           ivar = :"@#{method_name}"
           return instance_variable_get(ivar) if instance_variable_defined?(ivar)
+        elsif args.size == 1 && method_name.match?(/\A[[:alpha:]_]\w*=\z/)
+          return assign_member(method_name[0...-1], args.first)
         end
 
         super

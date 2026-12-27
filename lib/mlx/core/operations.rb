@@ -19,14 +19,17 @@ module MLX
 
         native = native_method(name)
         keys = defaults.keys.freeze
-        values = defaults.values.freeze
+        # Cache missing trailing arguments at definition time. Tensor
+        # operations often pass all parameters except the stream.
+        values = defaults.values
+        suffixes = (0...values.size).map { |i| values.drop(i).freeze }.freeze
         Core.define_singleton_method(name) do |*args, **options|
           unless args.length.between?(required, required + keys.length)
             raise ArgumentError, "#{name} expects #{required}..#{required + keys.length} positional arguments"
           end
           target = options.delete(:stream) if scoped
           supplied = args.length - required
-          args.concat(values.drop(supplied))
+          args.concat(suffixes[supplied]) if supplied < keys.length
           options.each do |key, value|
             index = keys.index(key)
             raise ArgumentError, "unknown keyword for #{name}: #{key}" unless index
