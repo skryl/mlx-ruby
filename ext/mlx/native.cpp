@@ -55,6 +55,7 @@
 #include "mlx/version.h"
 #include "cpu_rotary.hpp"
 #include "cpu_rms_norm.hpp"
+#include "graph_replay.hpp"
 
 namespace mx = mlx::core;
 namespace mxfft = mlx::core::fft;
@@ -7627,15 +7628,15 @@ static VALUE core_async_eval(int argc, VALUE* argv, VALUE) {
 }
 
 // MLX chooses the compile mode when it creates a callable. Keep cached
-// GPU functions in sync with later explicit mode changes. These
+// functions in sync with later explicit mode changes. These
 // flags are accessed only by Ruby methods holding the GVL.
-static bool gpu_compile_enabled = std::getenv("MLX_DISABLE_COMPILE") == nullptr;
-static unsigned long gpu_compile_generation = 0;
+static bool compile_enabled = std::getenv("MLX_DISABLE_COMPILE") == nullptr;
+static unsigned long compile_generation = 0;
 
 static VALUE core_disable_compile(VALUE) {
   try {
     mx::disable_compile();
-    gpu_compile_enabled = false;
+    compile_enabled = false;
     return Qnil;
   } catch (const std::exception& error) {
     raise_std_exception(error);
@@ -7646,8 +7647,8 @@ static VALUE core_disable_compile(VALUE) {
 static VALUE core_enable_compile(VALUE) {
   try {
     mx::enable_compile();
-    gpu_compile_enabled = true;
-    ++gpu_compile_generation;
+    compile_enabled = true;
+    ++compile_generation;
     return Qnil;
   } catch (const std::exception& error) {
     raise_std_exception(error);
@@ -7704,6 +7705,51 @@ static VALUE core_compile(int argc, VALUE* argv, VALUE) {
     // Tracing and retracing call the Ruby function. Only imported graphs can
     // run without the GVL for the entire call.
     return function_wrap_vector(std::move(compiled), refs);
+  } catch (const std::exception& error) {
+    raise_std_exception(error);
+    return Qnil;
+  }
+}
+
+static VALUE core_compile_graph(VALUE, VALUE fun) {
+  if (!rb_respond_to(fun, symbol_ids().call)) {
+    rb_raise(rb_eTypeError, "expected callable object");
+  }
+  try {
+    // Keep callback failures inside the MLX recording scope. Raising from
+    // Ruby here would bypass the destructors that release the trace.
+    auto capture = [fun](const mx::Args& inputs) {
+      VALUE arguments = ruby_array_of_arrays(inputs);
+      VALUE result = call_ruby(fun, arguments);
+      if (mlx_ruby::GraphReplay::recording()) {
+        for (size_t i = 0; i < inputs.size(); ++i) {
+          if (array_handle(RARRAY_AREF(arguments, i)).id() != inputs[i].id()) {
+            throw std::invalid_argument("[compile_graph] Cannot modify an input while recording");
+          }
+        }
+      }
+      RB_GC_GUARD(arguments);
+      mx::Args arrays;
+      auto collect = [&](VALUE value) {
+        if (!rb_typeddata_is_kind_of(value, &array_data_type)) {
+          throw std::invalid_argument("[compile_graph] Expected an MLX array or flat list of arrays");
+        }
+        arrays.push_back(array_handle(value));
+      };
+      if (RB_TYPE_P(result, T_ARRAY)) {
+        for (long i = 0; i < RARRAY_LEN(result); ++i) {
+          collect(RARRAY_AREF(result, i));
+        }
+      } else {
+        collect(result);
+      }
+      return arrays;
+    };
+    return function_wrap_vector(
+        [graph = mlx_ruby::GraphReplay(std::move(capture))](const mx::Args& inputs) mutable {
+          return graph(inputs, compile_enabled, compile_generation);
+        },
+        fun);
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
@@ -8168,7 +8214,7 @@ static VALUE core_native_apply_rotary(VALUE, VALUE x, VALUE phases) {
 }
 
 static bool can_compile_on_gpu(const mx::array& input) {
-  return gpu_compile_enabled &&
+  return compile_enabled && !mlx_ruby::GraphReplay::recording() &&
       mx::default_device().type == mx::Device::gpu && !input.is_tracer() &&
       mx::issubdtype(input.dtype(), mx::floating);
 }
@@ -8196,12 +8242,21 @@ static VALUE core_native_silu(VALUE, VALUE x) {
   });
 }
 
+static VALUE core_compile_key(VALUE, VALUE x) {
+  if (!compile_enabled || mlx_ruby::GraphReplay::recording() || rb_class_of(x) != cArray) {
+    return Qnil;
+  }
+  return with_mlx_errors([&]() -> VALUE {
+    return array_handle(x).is_tracer() ? Qnil : ULONG2NUM(compile_generation);
+  });
+}
+
 static VALUE core_gpu_compile_key(VALUE, VALUE x) {
   if (rb_class_of(x) != cArray) {
     return Qnil;
   }
   return with_mlx_errors([&]() -> VALUE {
-    return can_compile_on_gpu(array_handle(x)) ? ULONG2NUM(gpu_compile_generation) : Qnil;
+    return can_compile_on_gpu(array_handle(x)) ? ULONG2NUM(compile_generation) : Qnil;
   });
 }
 
@@ -8240,6 +8295,9 @@ static VALUE ruby_axis_list(const std::vector<int>& axes) {
 
 static VALUE native_custom_apply(VALUE, VALUE inputs, VALUE callbacks) {
   return with_mlx_errors([&]() -> VALUE {
+    if (mlx_ruby::GraphReplay::recording()) {
+      throw std::invalid_argument("[compile_graph] Unsupported primitive CustomTransforms");
+    }
     Check_Type(callbacks, T_ARRAY);
     if (RARRAY_LEN(callbacks) != 4)
       throw std::invalid_argument(
@@ -10121,6 +10179,9 @@ extern "C" void Init_native(void) {
   rb_define_singleton_method(mCore, "jvp", RUBY_METHOD_FUNC(core_jvp), 3);
   rb_define_singleton_method(mCore, "vjp", RUBY_METHOD_FUNC(core_vjp), 3);
   rb_define_singleton_method(mCore, "compile", RUBY_METHOD_FUNC(core_compile), -1);
+  rb_define_singleton_method(mCore, "compile_key", RUBY_METHOD_FUNC(core_compile_key), 1);
+  rb_define_private_method(
+      rb_singleton_class(mCore), "native_compile_graph", RUBY_METHOD_FUNC(core_compile_graph), 1);
   rb_define_singleton_method(mCore, "checkpoint", RUBY_METHOD_FUNC(core_checkpoint), 1);
   rb_define_singleton_method(mCore, "grad", RUBY_METHOD_FUNC(core_grad), -1);
   rb_define_singleton_method(mCore, "value_and_grad", RUBY_METHOD_FUNC(core_value_and_grad), -1);
