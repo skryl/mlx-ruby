@@ -1,6 +1,6 @@
 # MLX Ruby documentation
 
-Start with the [installation guide](src/install.rst), [first array and gradient](src/usage/quick_start.rst) or [upgrade guide for 0.33](src/usage/upgrading.rst). The [Ruby API reference](src/ruby/api_reference.rst) maps Python modules to their Ruby counterparts.
+Start with the [installation guide](src/install.rst), [first array and gradient](src/usage/quick_start.rst) or [upgrade guide](src/usage/upgrading.rst). The [Ruby API reference](src/ruby/api_reference.rst) maps Python modules to their Ruby counterparts.
 
 ## Build a local copy
 

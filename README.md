@@ -7,6 +7,7 @@
 ## Index
 
 - [Full Docs](https://skryl.github.io/mlx-ruby)
+- [Release notes](https://github.com/skryl/mlx-ruby/releases)
 - [Examples](https://github.com/skryl/mlx-ruby-examples)
 - [Ruby DSL Docs](https://skryl.github.io/mlx-ruby/ruby_dsl/index.html)
 - [ONNX/WebGPU Docs](https://skryl.github.io/mlx-ruby/ruby/export.html#onnx-webgpu-support)
@@ -36,74 +37,6 @@ This repository packages:
 - Graph IR validation, ONNX export, and WebGPU browser harness generation.
 - Extensive parity testing (op-level, model fixture, browser harness, and
   examples-submodule coverage).
-
-## MLX 0.33.0 compatibility
-
-The gem builds against [MLX v0.33.0](https://github.com/ml-explore/mlx/tree/v0.33.0).
-The Python reference package in `requirements.txt` uses the same version.
-Python is optional for core array and NN operations.
-
-- Array operations accept Ruby keywords such as `axis:`, `keepdims:`, `dtype:`
-  and `stream:`. Existing positional forms remain available. Python submodules
-  map to Ruby constants such as `MLX::Core::FFT`, `MLX::Core::Linalg`,
-  `MLX::Core::Fast` and `MLX::Core::Random`.
-- `allclose` and `array_equal` return Ruby booleans by default. Use
-  `as_array: true` to keep the scalar result in a lazy or compiled graph.
-- Supply an explicit `key:` to reproduce a random sample. Without a key,
-  sampling advances the calling thread's key in `MLX::Core::Random.state`.
-  Include this state in both `inputs:` and `outputs:` when compiling a
-  function that draws new samples. The same function can run on another
-  thread without changing the original thread's key.
-- Trees can contain arrays, hashes, modules, and Ruby `Struct` or `Data`
-  records. Transforms preserve the record type. For mutable captured state,
-  use a hash, array, module or mutable struct.
-- `MLX::Optimizers::MultiOptimizer` evaluates filters on the current tensors.
-  For filters that only depend on the parameter path, pass
-  `cache_filters: true` to reuse assignments. The DSL enables this for
-  string, symbol and regular expression matchers.
-- `sort` and `argsort` now sort along the last axis by default. Use
-  `axis: nil` to flatten across all dimensions first.
-- `arange` with integer arguments defaults to `int32`. Supply a floating
-  argument or set `dtype:` explicitly for floating point output.
-- GGUF and safetensors support are built by default. Set `MLX_BUILD_GGUF=OFF`
-  during installation to omit GGUF. The native ONNX exporter uses the
-  same MLX 0.33.0 revision as the Ruby extension.
-- NPY, NPZ and safetensors accept file paths or binary IO. Pass `format:`
-  when loading an IO with no filename. NPZ uses Python 3's standard
-  `zipfile` module. GGUF takes a file path. Ruby `Marshal` round trips also
-  preserve an array's shape, dtype and bytes.
-- On supported Linux hosts, pass `MLX_BUILD_CUDA=ON` when building with the
-  CUDA toolkit. Use `MLX_DEFAULT_DEVICE=gpu` to select an available GPU.
-  The Ruby default is CPU. Availability depends on the MLX backend and host.
-
-### Additional array operations
-
-The gem also implements the five functions added in the
-[MLX development snapshot at 9c1911c](https://github.com/ml-explore/mlx/tree/9c1911c470ad9bac2d484bb7406a8f05dfba6757).
-They run on the packaged 0.33.0 runtime.
-
-```ruby
-require "mlx"
-mx = MLX::Core
-x = mx.array([3.0, 5.0])
-mx.hypot(x, mx.array([4.0, 12.0])).to_a   # [5.0, 13.0]
-mx.isin(x, mx.array([5.0, 6.0])).to_a     # [false, true]
-x.sum(dtype: mx.int32).item               # 8
-a = mx.array([[2.0, 0.0], [0.0, 3.0]])
-mx::Linalg.svdvals(a).to_a                # [3.0, 2.0]
-mx::Linalg.matrix_rank(a).item            # 2
-mx::Linalg.matrix_power(a, 2).to_a        # [[4.0, 0.0], [0.0, 9.0]]
-```
-
-`sum` and `prod` accept a `dtype:` for the input and result. The singular
-value decomposition runs on the CPU in 0.33.0. Pass `stream: mx.cpu` for
-negative matrix powers.
-
-`qqmm` and `gather_qqmm` accept independent `mode_x:` and `mode_w:` values
-for NVFP4, MXFP4 and MXFP8. Existing `mode:` calls retain the native 0.33.0
-path. For packed E4M3 weights with a scale per 128 × 128 tile, use
-`mode: "fp8"` with `quantized_matmul` or `gather_qmm`. This path expands
-the weights to float32 for multiplication, so allow space for that copy.
 
 ## Requirements
 
