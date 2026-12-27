@@ -36,6 +36,24 @@
   and 1,094 assertions passed, including the native projection checks.
   Another 61 cache, sampling and generation tests passed in Ruby LM.
 
+## CPU execution and GPU tracing
+
+- [x] Keep rotary position encoding and RMS normalization lazy on CPU.
+  Compare outputs with MLX across dtypes and layouts. Retain the
+  differentiable implementation for traced inputs and training.
+- [x] Respect compilation mode, device, custom operands and transforms
+  when fusing GPU activations. Verify saturation and half precision.
+- [x] Replay fixed-shape pure MLX graphs without a CPU JIT. Accept live
+  tensor arguments, replace the single cached signature when needed,
+  and reject stateful operations. Check variable inputs, multiple
+  outputs, device streams, gradients and recovery after failed traces.
+- [x] Detect changes to explicitly watched model state, array handles
+  and configuration data. Check parameter replacement, in-place writes,
+  changes to child lists, singleton methods and Ruby GC compaction.
+- [x] Run the combined targeted checks with Ruby 4.0.1 on Linux CPU.
+  All 159 tests and 2,924 assertions passed, including the generated
+  parity test inventory. The first 86 integrated LM tests also passed.
+
 ## Integration
 
 - [ ] Run the full suite against the integrated extension.

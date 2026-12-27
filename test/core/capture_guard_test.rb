@@ -70,4 +70,3 @@ class CaptureGuardTest < Minitest::Test
     assert_nil M.capture_guard([x])
   end
 end
-

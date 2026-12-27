@@ -48,6 +48,22 @@ arrays on either device, including integer token IDs. It returns ``nil``
 when compilation is disabled, for tracing inputs and while recording
 a replay graph. Both key methods leave device and compiler settings intact.
 
+Checking captured state
+------------------------
+
+``MLX::Core.capture_guard([layer, layer.state, layer.weight])`` takes a
+shallow snapshot of the listed objects. Call ``guard.unchanged?`` before
+reusing a trace. The guard checks instance variables, ordered array and
+hash entries by identity, string contents and MLX tensor handles. It
+detects tensor writes through ``[]=`` without evaluating the tensor.
+
+List every mutable dependency explicitly. For example, watching a layer
+alone detects replacement of its state hash. To detect updates inside that
+hash, also watch ``layer.state``. The guard holds references until discarded.
+It does not track global state, class definitions or external buffer writes.
+The constructor returns ``nil`` for unsupported dependencies, including
+tracers and objects with singleton methods. Use ordinary dispatch in that case.
+
 .. currentmodule:: mlx.core
 
 .. autosummary::

@@ -176,4 +176,3 @@ static void init(VALUE core) {
   rb_define_singleton_method(core, "capture_guard", RUBY_METHOD_FUNC(capture), 1);
 }
 }  // namespace mlx_ruby::state_guard
-
