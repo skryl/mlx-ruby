@@ -47,6 +47,9 @@
 - [x] Keep rotary position encoding and RMS normalization lazy on CPU.
   Compare outputs with MLX across dtypes and layouts. Retain the
   differentiable implementation for traced inputs and training.
+- [x] Decode 4-bit affine weights across multiple input rows on x86-64
+  Linux CPU. Match MLX's reduction order, retain strided and unaligned
+  view support and check asynchronous reads, transforms and live weights.
 - [x] Respect compilation mode, device, custom operands and transforms
   when fusing GPU activations. Verify saturation and half precision.
 - [x] Replay fixed-shape pure MLX graphs without a CPU JIT. Accept live

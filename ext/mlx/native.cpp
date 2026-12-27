@@ -55,6 +55,9 @@
 #include "mlx/version.h"
 #include "cpu_rotary.hpp"
 #include "cpu_rms_norm.hpp"
+#if defined(__linux__) && defined(__x86_64__)
+#include "cpu_affine4.hpp"
+#endif
 #include "graph_replay.hpp"
 
 namespace mx = mlx::core;
@@ -8234,6 +8237,44 @@ static VALUE core_native_linear(int argc, VALUE* argv, VALUE) {
   });
 }
 
+#if defined(__linux__) && defined(__x86_64__)
+static VALUE core_native_cpu_affine4(VALUE, VALUE x, VALUE w, VALUE scales, VALUE biases) {
+  if (mx::default_device().type != mx::Device::cpu) {
+    return Qnil;
+  }
+  for (VALUE arg : {x, w, scales, biases}) {
+    if (rb_class_of(arg) != cArray) {
+      return Qnil;
+    }
+  }
+  return with_mlx_errors([&]() {
+    auto input = array_handle(x);
+    auto weight = array_handle(w);
+    auto scale = array_handle(scales);
+    auto bias = array_handle(biases);
+    if (input.is_tracer() || weight.is_tracer() || scale.is_tracer() || bias.is_tracer() ||
+        (input.dtype() != mx::float16 && input.dtype() != mx::bfloat16) ||
+        scale.dtype() != input.dtype() || bias.dtype() != input.dtype() ||
+        weight.dtype() != mx::uint32 || weight.ndim() != 2 || scale.ndim() != 2 ||
+        bias.shape() != scale.shape() || input.ndim() == 0 || !input.size() || !weight.size()) {
+      return Qnil;
+    }
+    // One scale and bias are required for every 64 weights in each row.
+    const int k = input.shape(-1);
+    if (k % 64 || weight.shape(0) != scale.shape(0) ||
+        weight.shape(1) != k / 8 || scale.shape(1) != k / 64) {
+      throw std::invalid_argument("[quantized_matmul] Incompatible 4-bit projection dimensions");
+    }
+    // Use MLX's shape and dtype rules and retain its ordinary implementation
+    // for strided views.
+    auto result = mx::quantized_matmul(input, weight, scale, bias, true, 64, 4);
+    return array_wrap(mx::array(
+        result.shape(), result.dtype(),
+        std::make_shared<mlx_ruby::PackedAffine4>(result.primitive_ptr()), result.inputs()));
+  });
+}
+#endif
+
 static VALUE core_native_cpu_rms_norm(VALUE, VALUE x, VALUE weight, VALUE eps) {
   if (rb_class_of(x) != cArray || rb_class_of(weight) != cArray) {
     return Qnil;
@@ -9798,6 +9839,10 @@ extern "C" void Init_native(void) {
       1);
   rb_define_private_method(
       rb_singleton_class(mCore), "native_linear", RUBY_METHOD_FUNC(core_native_linear), -1);
+#if defined(__linux__) && defined(__x86_64__)
+  rb_define_private_method(
+      rb_singleton_class(mCore), "native_cpu_affine4", RUBY_METHOD_FUNC(core_native_cpu_affine4), 4);
+#endif
   rb_define_private_method(
       rb_singleton_class(mCore), "native_apply_rotary", RUBY_METHOD_FUNC(core_native_apply_rotary), 2);
   rb_define_private_method(
