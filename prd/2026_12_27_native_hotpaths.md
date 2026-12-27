@@ -118,7 +118,7 @@
 
 ### Results
 
-The [full comparison](https://github.com/skryl/mlx-ruby-lm/blob/main/README.md#performance)
+The [full comparison](https://github.com/skryl/mlx-ruby-lm/blob/main/docs/performance.md)
 includes the timings and setup costs for every model. Values below are
 geometric means of Ruby throughput divided by Python throughput. Each
 architecture or trained checkpoint carries equal weight within its group.

@@ -363,7 +363,7 @@ After warmup, the inference code for the 0.33.0.1 gems reached
 0.682× and 0.483×, respectively. These are geometric means across 130 small,
 fixed-shape text models, with four forward passes per evaluation.
 
-The [full MLX Ruby LM comparison with Python](https://github.com/skryl/mlx-ruby-lm/blob/main/README.md#performance)
+The [full MLX Ruby LM comparison with Python](https://github.com/skryl/mlx-ruby-lm/blob/main/docs/performance.md)
 includes every model, synchronized latency, startup costs and generation
 with three trained checkpoints. It also links to the raw timings and the
 exact revisions tested.
