@@ -2503,11 +2503,17 @@ static VALUE array_scalar_operand(VALUE self, VALUE other) {
   }
 }
 
-static VALUE array_binary_op(VALUE self, VALUE other, const std::function<mx::array(mx::array, mx::array)>& op) {
+template <typename Op>
+static VALUE array_binary_op(VALUE self, VALUE other, Op op) {
   ArrayWrapper* wrapper = nullptr;
   TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
 
   try {
+    if (RB_TYPE_P(other, T_DATA) && rb_obj_is_kind_of(other, cArray)) {
+      ArrayWrapper* rhs = nullptr;
+      TypedData_Get_Struct(other, ArrayWrapper, &array_data_type, rhs);
+      return array_wrap(op(wrapper->array, rhs->array));
+    }
     auto rhs = operand_from_ruby(other, wrapper->array.dtype());
     return array_wrap(op(wrapper->array, rhs));
   } catch (const std::exception& error) {
@@ -2517,19 +2523,19 @@ static VALUE array_binary_op(VALUE self, VALUE other, const std::function<mx::ar
 }
 
 static VALUE array_add(VALUE self, VALUE other) {
-  return array_binary_op(self, other, [](mx::array a, mx::array b) { return mx::add(a, b); });
+  return array_binary_op(self, other, [](const auto& a, const auto& b) { return mx::add(a, b); });
 }
 
 static VALUE array_subtract(VALUE self, VALUE other) {
-  return array_binary_op(self, other, [](mx::array a, mx::array b) { return mx::subtract(a, b); });
+  return array_binary_op(self, other, [](const auto& a, const auto& b) { return mx::subtract(a, b); });
 }
 
 static VALUE array_multiply(VALUE self, VALUE other) {
-  return array_binary_op(self, other, [](mx::array a, mx::array b) { return mx::multiply(a, b); });
+  return array_binary_op(self, other, [](const auto& a, const auto& b) { return mx::multiply(a, b); });
 }
 
 static VALUE array_divide(VALUE self, VALUE other) {
-  return array_binary_op(self, other, [](mx::array a, mx::array b) { return mx::divide(a, b); });
+  return array_binary_op(self, other, [](const auto& a, const auto& b) { return mx::divide(a, b); });
 }
 
 static VALUE array_aref(VALUE self, VALUE index) {

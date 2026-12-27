@@ -35,6 +35,18 @@ class NativeGraphTest < Minitest::Test
     end
   end
 
+  def test_native_operators_capture_both_arrays_before_later_assignments
+    x = MLX::Core.array([6.0, 10.0])
+    y = Class.new(MLX::Core::Array).new([2.0, 5.0])
+    results = [x + y, x - y, x * y, x / y]
+    x[0] = 1
+    y[1] = 2
+    GC.start
+    assert_equal [[8, 15], [4, 5], [12, 50], [3, 2]], results.map(&:to_a)
+    assert_equal [3.0, 12.0], (x + y).to_a
+    assert_equal [0.5, 5.0], (x / 2.0).to_a
+  end
+
   def test_static_slices_accept_negative_indices_and_validate_integer_vectors
     x = MLX::Core.arange(12).reshape(3, 4)
     y = MLX::Core.slice(x, [0, -1], [3, -5], [2, -2])
