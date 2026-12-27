@@ -8097,6 +8097,8 @@ static VALUE with_mlx_errors(F&& fn) {
   }
 }
 
+#include "state_guard.hpp"
+
 // Build the usual lazy graphs without passing the intermediate transpose
 // or sigmoid through Ruby. A nil result requests normal Ruby dispatch for
 // custom operands, including arrays with singleton methods.
@@ -9570,6 +9572,7 @@ extern "C" void Init_native(void) {
   rb_define_singleton_method(mNative, "loaded?", RUBY_METHOD_FUNC(native_loaded_p), 0);
 
   mCore = rb_define_module_under(mMLX, "Core");
+  mlx_ruby::state_guard::init(mCore);
   init_onnx_native_bindings(mMLX);
   rb_gc_register_mark_object(TypedData_Wrap_Struct(
       rb_cObject, &transform_roots_type, &transform_roots));
