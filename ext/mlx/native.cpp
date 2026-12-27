@@ -2265,6 +2265,18 @@ static VALUE array_shape(VALUE self) {
   return shape;
 }
 
+static VALUE array_shape_at(VALUE self, VALUE index) {
+  long axis = NUM2LONG(index);
+  ArrayWrapper* wrapper = nullptr;
+  TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
+  const auto& shape = wrapper->array.shape();
+  const auto rank = static_cast<long>(shape.size());
+  if (axis < 0) {
+    axis += rank;
+  }
+  return axis < 0 || axis >= rank ? Qnil : INT2NUM(shape[axis]);
+}
+
 static VALUE array_dtype(VALUE self) {
   ArrayWrapper* wrapper = nullptr;
   TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
@@ -8016,6 +8028,39 @@ static VALUE with_mlx_errors(F&& fn) {
   }
 }
 
+// Build the usual lazy graphs without passing the intermediate transpose
+// or sigmoid through Ruby. A nil result requests normal Ruby dispatch for
+// custom operands, including arrays with singleton methods.
+static VALUE core_native_linear(int argc, VALUE* argv, VALUE) {
+  rb_check_arity(argc, 2, 3);
+  for (int i = 0; i < argc; ++i) {
+    if (rb_class_of(argv[i]) != cArray) {
+      return Qnil;
+    }
+  }
+  return with_mlx_errors([&]() {
+    auto input = array_unwrap(argv[0]);
+    auto weight = mx::transpose(array_unwrap(argv[1]));
+    if (argc == 3) {
+      return array_wrap(mx::addmm(array_unwrap(argv[2]), input, weight));
+    }
+    return array_wrap(call_mx_array_without_gvl(
+        [&]() { return mx::matmul(input, weight); }));
+  });
+}
+
+static VALUE core_native_silu(VALUE, VALUE x) {
+  if (rb_class_of(x) != cArray) {
+    return Qnil;
+  }
+  return with_mlx_errors([&]() {
+    auto input = array_unwrap(x);
+    auto sigmoid = mx::sigmoid(input);
+    return array_wrap(call_mx_array_without_gvl(
+        [&]() { return mx::multiply(input, sigmoid); }));
+  });
+}
+
 // Custom transforms may survive the Ruby call that produced their graph.
 // A primitive can be freed on an MLX worker, where the Ruby GC API cannot
 // be used. Only keep weak references here. Ruby marks live callbacks and
@@ -9480,6 +9525,10 @@ extern "C" void Init_native(void) {
       "finish_config_scope",
       RUBY_METHOD_FUNC(core_finish_config_scope),
       1);
+  rb_define_private_method(
+      rb_singleton_class(mCore), "native_linear", RUBY_METHOD_FUNC(core_native_linear), -1);
+  rb_define_private_method(
+      rb_singleton_class(mCore), "native_silu", RUBY_METHOD_FUNC(core_native_silu), 1);
   rb_define_singleton_method(
       mCore, "config_get", RUBY_METHOD_FUNC(core_config_get), 2);
   rb_define_singleton_method(
@@ -9525,6 +9574,7 @@ extern "C" void Init_native(void) {
   rb_define_method(cArray, "ndim", RUBY_METHOD_FUNC(array_ndim), 0);
   rb_define_method(cArray, "size", RUBY_METHOD_FUNC(array_size), 0);
   rb_define_method(cArray, "shape", RUBY_METHOD_FUNC(array_shape), 0);
+  rb_define_method(cArray, "shape_at", RUBY_METHOD_FUNC(array_shape_at), 1);
   rb_define_method(cArray, "dtype", RUBY_METHOD_FUNC(array_dtype), 0);
   rb_define_method(cArray, "__bytes__", RUBY_METHOD_FUNC(array_bytes), 0);
   rb_define_private_method(

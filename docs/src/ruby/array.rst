@@ -3,6 +3,12 @@
 Array
 =====
 
+Use ``x.shape_at(index)`` to read a single dimension in Ruby without
+allocating the full shape array. It accepts negative indices and returns
+``nil`` for an index outside the rank, just like ``x.shape[index]``.
+For example, an array of shape ``[2, 3, 4]`` has ``x.shape_at(-1) == 4``
+and ``x.shape_at(3).nil?``.
+
 .. currentmodule:: mlx.core
 
 .. autosummary:: 

@@ -61,6 +61,10 @@ module MLX
       end
 
       def silu(x)
+        if MLX::Core.respond_to?(:native_silu, true)
+          result = MLX::Core.__send__(:native_silu, x)
+          return result if result
+        end
         MLX::Core.multiply(x, MLX::Core.sigmoid(x))
       end
 

@@ -14,7 +14,7 @@ module MLX
       end
 
       def as_linear(x)
-        MLX::Core.matmul(x, weight.T)
+        LinearProjection.call(x, weight)
       end
 
       def to_quantized(group_size: nil, bits: nil, mode: "affine", quantize_input: false)

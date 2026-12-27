@@ -25,9 +25,9 @@ module MLX
 
       def call(x)
         if state.key?("bias")
-          MLX::Core.addmm(bias, x, weight.T)
+          LinearProjection.with_bias(bias, x, weight)
         else
-          MLX::Core.matmul(x, weight.T)
+          LinearProjection.call(x, weight)
         end
       end
 

@@ -4,6 +4,21 @@ require_relative "../support/test_helper"
 require File.join(RUBY_ROOT, "lib", "mlx")
 
 class NativeGraphTest < Minitest::Test
+  def test_shape_at_reads_one_dimension_like_indexing_the_shape
+    x = MLX::Core.zeros([2, 0, 5])
+    assert_respond_to x, :shape_at
+    assert_equal [2, 0, 5, 2, 0, 5], (-3..2).map { |i| x.shape_at(i) }
+    assert_nil x.shape_at(-4)
+    assert_nil x.shape_at(3)
+    assert_nil MLX::Core.array(1).shape_at(-1)
+    assert_raises(TypeError) { x.shape_at("0") }
+    assert_raises(ArgumentError) { x.shape_at }
+    assert_raises(ArgumentError) { x.shape(0) }
+    x.shape.clear
+    assert_equal 5, x.shape_at(-1)
+    assert_equal 5, x.T.shape_at(0)
+  end
+
   def test_building_lazy_views_and_products_needs_no_temporary_device_buffers
     # Allocator counters are process-wide. Exercise both a lone interpreter
     # thread and the path which releases the GVL, outside the test runner.
