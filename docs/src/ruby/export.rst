@@ -144,6 +144,11 @@ Current ``MLX::ONNX.graph_ir_to_onnx_json`` / ``MLX::ONNX.export_onnx_json`` sco
 - ``graph_ir_to_onnx`` and ``export_onnx`` support optional ONNX external-data
   emission for initializers via ``external_data: true`` on path-like targets,
   with ``external_data_size_threshold`` and ``external_data_file`` controls.
+  The default threshold of 1,024 bytes keeps small shape tensors in the
+  model so ONNX Runtime can read them during shape inference. A threshold
+  of zero can move those tensors into the external file. For a small model
+  exported that way, load its external data before creating the session.
+  See the `external data example <https://github.com/skryl/mlx-onnx/blob/main/docs/export-and-check.md#store-large-weights-separately>`_.
 - Constants/initializers are lowered for ``bool``/integer/float dtypes.
 - ``complex64`` initializers are lowered via explicit JSON marker encoding in
   stubs and converted to ONNX ``COMPLEX64`` tensors during export.

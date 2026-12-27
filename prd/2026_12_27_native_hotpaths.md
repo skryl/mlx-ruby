@@ -1,6 +1,6 @@
 # Ruby binding performance for MLX 0.33.0
 
-**Status** In progress
+**Status** Completed
 
 ## Native graph construction
 
@@ -86,7 +86,51 @@
 
 ## Integration
 
-- [ ] Run the full suite against the integrated extension.
-- [ ] Compare generation with Python on identical checkpoints, devices
+- [x] Test [the measured core revision](https://github.com/skryl/mlx-ruby/commit/c1a834c407b3ed310677cc483186c54bd6d9a771)
+  on Ruby 3.4, 4.0 and 4.1. Each [Linux CPU](https://github.com/skryl/mlx-ruby/actions/runs/52059613374)
+  and [macOS Metal](https://github.com/skryl/mlx-ruby/actions/runs/52059613592)
+  job completed 1,062 tests with zero failures and errors. The Linux
+  jobs skipped five tests and the Metal jobs skipped three.
+- [x] Run the full suite against the integrated extension. The local
+  Linux CPU run on Ruby 4.0.1 completed 1,062 tests and 371,441
+  assertions with zero failures or errors. It skipped the two Metal
+  tests for default device selection and nested array construction.
+  Both ran successfully on macOS. The GPT-2, NanoGPT and Stable
+  Diffusion browser tests ran locally with the generated assets.
+  GitHub skips these three because the clean checkout has no assets.
+- [x] Build a source gem from the performance branch and install it in
+  a separate directory on Ruby 3.3.14. Verify the CLI and native
+  extension paths. The core, NN and packaging suites passed all
+  249 tests with 20,640 assertions and no skips.
+- [x] Run the 130 text architectures through heap compaction with an
+  active graph. Check lazy outputs across a live weight edit, retrace
+  with the new weights and restore the originals. All 130 matched eager
+  execution and the independent Python reference for the unmodified
+  weights.
+- [x] Compare generation with Python on identical checkpoints, devices
   and inputs. Record prefill and cached decoding separately. Include
   numerical checks before interpreting timing differences.
+  The [paired run](https://github.com/skryl/mlx-ruby-lm/actions/runs/52059653592) used
+  [MLX Ruby LM `748abc52`](https://github.com/skryl/mlx-ruby-lm/commit/748abc52ac70b9934dcbf523ebfc1973c2e183df)
+  and the core revision above. All 130 full-logit comparisons passed on
+  each device in both timing modes. Ruby and Python agreed on all 33
+  generated IDs per request for SmolLM, SmolLM2 and Qwen3 on each device.
+
+### Results
+
+The [full comparison](https://github.com/skryl/mlx-ruby-lm/blob/main/README.md#performance)
+includes the timings and setup costs for every model. Values below are
+geometric means of Ruby throughput divided by Python throughput. Each
+architecture or trained checkpoint carries equal weight within its group.
+
+| Workload | Linux CPU | macOS Metal |
+| --- | ---: | ---: |
+| 130 architectures, four warm forwards together | 1.726× | 1.136× |
+| 130 architectures, wait after each warm forward | 1.711× | 1.081× |
+| 130 architectures, 268 calls including setup | 2.122× | 1.177× |
+| Three trained models, 128-token prompts | 11.079× | 0.816× |
+| Three trained models, 32 cached decoding steps | 5.379× | 1.056× |
+
+The architecture suite uses small seeded models with fixed input shapes.
+Trained models spend more time on memory access and numerical kernels.
+On the hosted Mac, prompt processing remained slower than Python.
