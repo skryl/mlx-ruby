@@ -5,6 +5,7 @@ require "fileutils"
 require "open3"
 require "pathname"
 require "rbconfig"
+require_relative "build_flags"
 
 def run_or_abort(*cmd, chdir:)
   puts ">> #{cmd.join(' ')}"
@@ -302,7 +303,9 @@ abort("missing MLX lib dir: #{lib_dir}") unless Dir.exist?(lib_dir)
 
 dir_config("mlx", include_dirs.first, lib_dir)
 
-$CXXFLAGS = "#{$CXXFLAGS} -std=c++20"
+$CXXFLAGS = MLXBuildFlags.cxxflags(
+  $CXXFLAGS, cppflags: $CPPFLAGS, optflags: RbConfig::CONFIG["optflags"], environment: ENV["CXXFLAGS"]
+)
 include_dirs << File.join(ext_root, "include")
 include_dirs.each do |path|
   $CPPFLAGS = "#{$CPPFLAGS} -I#{path}"

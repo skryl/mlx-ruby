@@ -20,6 +20,7 @@
 #include <string>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -89,6 +90,7 @@ struct ArrayWrapper {
   mx::array array;
 
   ArrayWrapper() : array(0.0f) {}
+  explicit ArrayWrapper(mx::array value) : array(std::move(value)) {}
 };
 
 struct StreamWrapper {
@@ -284,7 +286,7 @@ static const rb_data_type_t kernel_data_type = {
 };
 
 // Forward declarations for helpers with mutually dependent ordering.
-static VALUE array_wrap(const mx::array& array);
+static VALUE array_wrap(mx::array array);
 static mx::array array_unwrap(VALUE object);
 static std::unordered_map<std::string, mx::array> array_map_from_ruby_hash(VALUE value);
 
@@ -790,9 +792,10 @@ static mx::array array_from_ruby(VALUE value, const std::optional<mx::Dtype>& dt
   return scalar_array_from_ruby(value, dtype);
 }
 
-static VALUE array_wrap(const mx::array& array) {
-  auto* wrapper = new ArrayWrapper();
-  wrapper->array = array;
+static VALUE array_wrap(mx::array array) {
+  // Most wrappers come from operations on a lazy graph. Initializing them
+  // with a throwaway scalar allocates an MLX buffer even for a simple view.
+  auto* wrapper = new ArrayWrapper(std::move(array));
   return TypedData_Wrap_Struct(cArray, &array_data_type, wrapper);
 }
 
@@ -1377,10 +1380,15 @@ static void rethrow_captured_exception(const std::exception_ptr& error) {
 
 template <typename Fn>
 static mx::array call_mx_array_without_gvl(Fn&& fn) {
+  // These operations build graph nodes. A lone Ruby thread has no one to
+  // yield to. Evaluation and synchronization release the GVL independently.
+  if (rb_thread_alone())
+    return fn();
+
   using FnType = std::decay_t<Fn>;
   struct Payload {
     FnType* fn;
-    mx::array output;
+    std::optional<mx::array> output;
     std::exception_ptr error;
   };
   auto call_without_gvl = [](void* arg) -> void* {
@@ -1394,10 +1402,10 @@ static mx::array call_mx_array_without_gvl(Fn&& fn) {
   };
 
   FnType fn_local = std::forward<Fn>(fn);
-  Payload payload{&fn_local, mx::array(0.0f), nullptr};
+  Payload payload{&fn_local, std::nullopt, nullptr};
   rb_thread_call_without_gvl(call_without_gvl, &payload, RUBY_UBF_IO, nullptr);
   rethrow_captured_exception(payload.error);
-  return payload.output;
+  return std::move(payload.output.value());
 }
 
 struct FunctionVectorCallPayload {

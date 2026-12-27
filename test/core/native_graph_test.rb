@@ -1,0 +1,60 @@
+# frozen_string_literal: true
+
+require_relative "../support/test_helper"
+require File.join(RUBY_ROOT, "lib", "mlx")
+
+class NativeGraphTest < Minitest::Test
+  def test_building_lazy_views_and_products_needs_no_temporary_device_buffers
+    # Allocator counters are process-wide. Exercise both a lone interpreter
+    # thread and the path which releases the GVL, outside the test runner.
+    env = { "DEVICE" => "cpu", "MLX_DEFAULT_DEVICE" => "cpu" }
+    out, err, status = Open3.capture3(env, RbConfig.ruby, "-I#{RUBY_ROOT}/lib", "-e", <<~'RUBY')
+      require "mlx"
+      require "json"
+      mx = MLX::Core
+      input = mx.array([[1.0, 2.0], [3.0, 4.0]])
+      mx.eval(input)
+      mx.synchronize
+      measure = lambda do
+        GC.start
+        mx.reset_peak_memory
+        active = mx.get_active_memory
+        flat = input.reshape(4)
+        sum = mx.add(input, input)
+        product = mx.matmul(input, input.T)
+        peak = mx.get_peak_memory
+        [active, peak, flat.to_a, sum.to_a, product.to_a]
+      end
+      first = measure.call
+      stop = Queue.new
+      worker = Thread.new { stop.pop }
+      begin
+        puts JSON.generate([first, measure.call])
+      ensure
+        stop << true
+        worker.join
+      end
+    RUBY
+    assert status.success?, err
+    measurements = JSON.parse(out)
+    assert_equal 2, measurements.size
+    measurements.each do |active, peak, flat, sum, product|
+      assert_operator peak, :<=, active
+      assert_equal [1.0, 2.0, 3.0, 4.0], flat
+      assert_equal [[2.0, 4.0], [6.0, 8.0]], sum
+      assert_equal [[5.0, 11.0], [11.0, 25.0]], product
+    end
+  end
+
+  def test_explicit_allocation_and_lazy_wrappers_survive_collection
+    mx = MLX::Core
+    assert_equal 0.0, mx::Array.allocate.item
+    input = mx::Array.new([1, 2, 3])
+    result = mx.divide(mx.multiply(mx.subtract(input, 1), 4), 2.0)
+    input[1] = 12
+    GC.start
+    assert_equal [0.0, 2.0, 4.0], result.to_a
+    assert_equal [1, 12, 3], input.to_a
+    assert_raises(RuntimeError) { mx.add(result, mx.ones(4)) }
+  end
+end
