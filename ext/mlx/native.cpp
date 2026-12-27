@@ -2681,8 +2681,13 @@ static mx::Shape slice_vector(VALUE value) {
 // existing bounds diagnostics and empty assignment semantics).
 static VALUE array_basic_slice(VALUE self, VALUE indices, VALUE update) {
   Check_Type(indices, T_ARRAY);
+  if (!NIL_P(update) && (RB_OBJ_FROZEN(self) || rb_class_of(self) != cArray)) {
+    return Qnil;
+  }
   try {
-    const auto src = array_unwrap(self);
+    ArrayWrapper* wrapper = nullptr;
+    TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
+    const auto& src = wrapper->array;
     const int ndim = static_cast<int>(src.ndim());
     const auto count = RARRAY_LEN(indices);
     if (ndim == 0 || count > ndim + 1 || count == 0) {
@@ -2748,9 +2753,12 @@ static VALUE array_basic_slice(VALUE self, VALUE indices, VALUE update) {
       if (values.ndim() > src.ndim() || src.size() == 0) {
         return Qnil;
       }
-      // MLX casts and broadcasts the update to the slice's shape.
-      return array_wrap(mx::slice_update(
-          src, values, std::move(start), std::move(stop)));
+      // Keep the result on the receiver. A temporary Ruby array would
+      // retain an extra MLX handle until collection and prevent reuse of
+      // this buffer on the next update. MLX still protects existing views.
+      wrapper->array = mx::slice_update(
+          src, values, std::move(start), std::move(stop));
+      return self;
     }
     auto view = mx::slice(src, std::move(start), std::move(stop));
     return array_wrap(remove.empty() ? view : mx::squeeze(view, remove));

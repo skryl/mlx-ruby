@@ -17,6 +17,8 @@ module MLX
 
       def []=(*indices, value)
         result = basic_slice(indices, value) if value.is_a?(Array)
+        return self if result.equal?(self)
+
         replace_array(result || update_at(indices, value, :set))
       end
 

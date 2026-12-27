@@ -97,4 +97,33 @@ class NativeGraphTest < Minitest::Test
     assert_equal [1, 12, 3], input.to_a
     assert_raises(RuntimeError) { mx.add(result, mx.ones(4)) }
   end
+
+  def test_rectangular_writes_do_not_hold_a_copy_for_each_update
+    # Disable collection only in this child so that an otherwise unreachable
+    # Ruby handle cannot hide a retained copy of the old tensor.
+    env = { "DEVICE" => "cpu", "MLX_DEFAULT_DEVICE" => "cpu" }
+    out, err, status = Open3.capture3(env, RbConfig.ruby, "-I#{RUBY_ROOT}/lib", "-e", <<~'RUBY')
+      require "mlx"
+      require "json"
+      mx = MLX::Core
+      x = mx.arange(4096, dtype: mx.float32).reshape(1, 2, 128, 16)
+      patch = mx.ones([1, 2, 1, 16])
+      mx.eval(x, patch)
+      mx.synchronize
+      GC.start
+      GC.disable
+      before = mx.get_active_memory
+      8.times do |i|
+        x[:all, :all, i...(i + 1), :all] = patch
+        mx.eval(x)
+      end
+      mx.synchronize
+      growth = mx.get_active_memory - before
+      puts JSON.generate([growth, x.nbytes, x[:all, :all, 0...8, :all].sum.item])
+    RUBY
+    assert status.success?, err
+    growth, size, sum = JSON.parse(out)
+    assert_operator growth, :<=, size
+    assert_equal 256.0, sum
+  end
 end

@@ -59,6 +59,18 @@ class MlxIndexingTest < Minitest::Test
     assert_equal [[0, 1, 1, 0], [0, 1, 1, 0]], fn.call(M.ones([2, 4])).to_a
   end
 
+  def test_tensor_update_preserves_receiver_and_preexisting_views
+    x = M.arange(12).reshape(3, 4)
+    view = x[:all, 1...3]
+    patch = M.full([3, 2], 9)
+    assert_same x, x.__send__(:[]=, :all, 1...3, patch)
+    assert_equal [[1, 2], [5, 6], [9, 10]], view.to_a
+    assert_equal [[9, 9], [9, 9], [9, 9]], x[:all, 1...3].to_a
+    x.freeze
+    assert_raises(FrozenError) { x[:all, 1...3] = M.zeros([3, 2]) }
+    assert_equal [[9, 9], [9, 9], [9, 9]], x[:all, 1...3].to_a
+  end
+
   def test_tensor_indices_are_broadcast_and_keep_their_axes
     indices = M.array([1, 2])
     indices.define_singleton_method(:to_a) { raise "index must stay on the device" }
