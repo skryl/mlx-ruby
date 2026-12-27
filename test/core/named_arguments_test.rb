@@ -67,6 +67,25 @@ class NamedArgumentsTest < Minitest::Test
     assert_equal 1, M.device_count(device_type: :cpu)
   end
 
+  def test_attention_and_norm_signatures_accept_mixed_inputs
+    x = M.arange(16, dtype: M.float32).reshape(1, 1, 2, 8)
+    weight = M.ones([8])
+    s = M.new_stream(M.cpu)
+    assert_equal M.rms_norm(x, weight, 1e-5, s).to_a,
+                 M::Fast.rms_norm(weight: weight, x: x, eps: 1e-5, stream: s).to_a
+    assert_equal M.rope(x, 8, false, 10_000, 1, 2, nil, s).to_a,
+                 M::Fast.rope(a: x, dims: 8, offset: 2, base: 10_000, stream: s).to_a
+    expected = M.scaled_dot_product_attention(x, x, x, 0.5, "causal", nil, s)
+    actual = M::Fast.scaled_dot_product_attention(x, v: x, k: x, scale: 0.5, mask: "causal", stream: s)
+    assert_equal expected.to_a, actual.to_a
+    assert_raises(ArgumentError) { M.rope(x, 8, dims: 8) }
+    assert_raises(ArgumentError) { M.rope(dims: 8, offset: 2) }
+    assert_raises(ArgumentError) { M.rms_norm(x, x: x) }
+    assert_raises(ArgumentError) { M.layer_norm(x, weight, weight: weight) }
+    assert_raises(ArgumentError) { M.scaled_dot_product_attention(x, v: x) }
+    assert_raises(ArgumentError) { M.scaled_dot_product_attention(x, x, x, unknown: true) }
+  end
+
   def test_random_positional_arguments_and_streams
     random = M::Random
     key = random.key(12)

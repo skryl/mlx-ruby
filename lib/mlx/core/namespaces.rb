@@ -378,13 +378,10 @@ module MLX
              :rfftn, :irfftn, :hfft, :ihfft, :fftshift, :ifftshift, :qr, :inv, :pinv, :eig,
              :eigvals, :eigh, :eigvalsh, :lu, :lu_factor, :cholesky, :cholesky_inv, :tri_inv,
              :det, :slogdet, :svd, :svdvals
-      inputs %i[x], :stft, :layer_norm, :rms_norm, :all_sum, :all_max, :all_min, :all_gather, :sum_scatter
+      inputs %i[x], :stft, :all_sum, :all_max, :all_min, :all_gather, :sum_scatter
       inputs %i[stft_matrix], :istft
       inputs %i[a b], :cross, :solve, :solve_triangular
-      inputs %i[a dims], :rope
       inputs %i[logits targets], :cross_entropy
-      inputs %i[q k v], :scaled_dot_product_attention
-      inputs %i[q k v gamma beta], :gated_delta_update
       inputs %i[x dst], :send
       inputs %i[x src], :recv_like
       inputs %i[shape dtype src], :recv

@@ -21,20 +21,31 @@ module MLX
         return unless MLX.native_available?
 
         native = native_method(name)
-        keys = defaults.keys.freeze
+        # When the required arguments have names, bind them here. Wrapping
+        # this method a second time allocates another argument list even
+        # on the common path where every input is positional.
+        if required.is_a?(::Array)
+          inputs = required
+          binding = Arguments.new(inputs)
+          required = inputs.length
+        end
+        indices = defaults.keys.each_with_index.to_h.freeze
+        maximum = required + indices.length
         # Cache missing trailing arguments at definition time. Tensor
         # operations often pass all parameters except the stream.
         values = defaults.values
         suffixes = (0...values.size).map { |i| values.drop(i).freeze }.freeze
         Core.define_singleton_method(name) do |*args, **options|
-          unless args.length.between?(required, required + keys.length)
-            raise ArgumentError, "#{name} expects #{required}..#{required + keys.length} positional arguments"
+          binding.bind(args, options) if binding && args.length < required && !options.empty?
+          unless args.length.between?(required, maximum)
+            raise ArgumentError, "#{name} expects #{required}..#{maximum} positional arguments"
           end
           target = options.delete(:stream) if scoped
           supplied = args.length - required
-          args.concat(suffixes[supplied]) if supplied < keys.length
+          args.concat(suffixes[supplied]) if args.length < maximum
           options.each do |key, value|
-            index = keys.index(key)
+            index = indices[key]
+            raise ArgumentError, "multiple values for #{key}" if !index && inputs&.include?(key)
             raise ArgumentError, "unknown keyword for #{name}: #{key}" unless index
             raise ArgumentError, "multiple values for #{key}" if index < supplied
 
@@ -364,13 +375,13 @@ module MLX
       operation :gather_qqmm, 2, scales: nil, lhs_indices: nil, rhs_indices: nil, group_size: nil,
                                  bits: nil, mode: "nvfp4", global_scale_x: nil, global_scale_w: nil,
                                  sorted_indices: false, stream: nil
-      operation :scaled_dot_product_attention, 3, scale: 1.0, mask: nil, sinks: nil, stream: nil,
-                                                  window_size: -1, force_fused: false
-      operation :gated_delta_update, 5, initial_state: nil, mask: nil, state_at: nil,
-                                        intermediate_states: false, stream: nil
-      operation :rms_norm, 1, weight: nil, eps: nil, stream: nil
-      operation :layer_norm, 1, weight: nil, bias: nil, eps: nil, stream: nil
-      operation :rope, 2, traditional: false, base: nil, scale: 1.0, offset: 0, freqs: nil, stream: nil
+      operation :scaled_dot_product_attention, %i[q k v], scale: 1.0, mask: nil, sinks: nil, stream: nil,
+                                                        window_size: -1, force_fused: false
+      operation :gated_delta_update, %i[q k v gamma beta], initial_state: nil, mask: nil, state_at: nil,
+                                                          intermediate_states: false, stream: nil
+      operation :rms_norm, %i[x], weight: nil, eps: nil, stream: nil
+      operation :layer_norm, %i[x], weight: nil, bias: nil, eps: nil, stream: nil
+      operation :rope, %i[a dims], traditional: false, base: nil, scale: 1.0, offset: 0, freqs: nil, stream: nil
 
       def get_printoptions
         PrintOptions.new(super)
