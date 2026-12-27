@@ -1,0 +1,30 @@
+name: Stage v0.33.0.1 release files
+on:
+  push:
+    branches: ['release/v0.33.0.1']
+    paths: ['.github/workflows/release-assets.yml']
+permissions:
+  contents: write
+jobs:
+  upload:
+    if: github.repository == 'skryl/mlx-ruby'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: '0b27a93fbe43b8f93b25a27679c1a5a104990910'
+          persist-credentials: false
+      - name: Check the package against the local build
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "0b27a93fbe43b8f93b25a27679c1a5a104990910"
+          echo 'fae9a5c013efade60bbc132c12960550c4aa96dd521a38a451f67abe25b3f6bc  mlx-0.33.0.1.gem' | tee SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - name: Attach the package to the matching GitHub draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/skryl/mlx-ruby/releases/499270528 --jq '[.tag_name,.target_commitish,.draft]|join(" ")')" = "v0.33.0.1 0b27a93fbe43b8f93b25a27679c1a5a104990910 true"
+          gh release upload v0.33.0.1 -R skryl/mlx-ruby mlx-0.33.0.1.gem SHA256SUMS
