@@ -20,6 +20,9 @@
   Ruby directly. Check repeated inputs, shared outputs and gradients.
   Release previous arguments if a positional or keyword conversion fails.
   Preserve the original Ruby exception or throw.
+- [x] Report large, uniquely owned MLX buffers to Ruby after synchronous
+  evaluation. Let Ruby choose when to collect. Check nested outputs,
+  views, repeated evaluation, replacement, donation and compaction.
 - [x] Check lazy construction in an isolated process with and without
   another Ruby thread. On Linux CPU, the original code raised the peak
   from 16 to 20 bytes before evaluation. The revised path needs no

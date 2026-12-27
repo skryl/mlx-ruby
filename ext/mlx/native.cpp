@@ -95,9 +95,49 @@ struct DeviceWrapper {
 
 struct ArrayWrapper {
   mx::array array;
+  ssize_t accounted_bytes = 0;
 
   ArrayWrapper() : array(0.0f) {}
   explicit ArrayWrapper(mx::array value) : array(std::move(value)) {}
+  ArrayWrapper(const ArrayWrapper&) = delete;
+  ArrayWrapper& operator=(const ArrayWrapper&) = delete;
+
+  // Use Ruby's allocator for the wrapper. Ruby considers pressure from
+  // external allocations when it next allocates memory of its own.
+  static void* operator new(size_t size) { return ruby_xmalloc(size); }
+  static void operator delete(void* ptr) noexcept { ruby_xfree(ptr); }
+
+  void reset_usage() {
+    if (accounted_bytes) {
+      rb_gc_adjust_memory_usage(-std::exchange(accounted_bytes, 0));
+    }
+  }
+  ~ArrayWrapper() { reset_usage(); }
+
+  void replace(mx::array value) {
+    if (accounted_bytes && array.id() != value.id()) {
+      reset_usage();
+    }
+    array = std::move(value);
+  }
+
+  // Leave small tensors to Ruby's normal object-count heuristics.
+  static constexpr size_t memory_threshold = 1 << 20;
+
+  // A single Ruby object can hold a large MLX buffer. Account only for
+  // materialized, uniquely owned data. The same buffer may be accessible
+  // through several views or be much smaller than its broadcast shape.
+  void account_memory() {
+    if (accounted_bytes || !array.is_donatable() ||
+        array.status() == mx::array::Status::unscheduled || array.is_tracer()) {
+      return;
+    }
+    const size_t size = array.data_size() * array.itemsize();
+    if (size >= memory_threshold && size <= std::numeric_limits<ssize_t>::max()) {
+      accounted_bytes = static_cast<ssize_t>(size);
+      rb_gc_adjust_memory_usage(accounted_bytes);
+    }
+  }
 };
 
 struct StreamWrapper {
@@ -163,8 +203,8 @@ static void array_free(void* ptr) {
   delete static_cast<ArrayWrapper*>(ptr);
 }
 
-static size_t array_memsize(const void*) {
-  return sizeof(ArrayWrapper);
+static size_t array_memsize(const void* ptr) {
+  return ptr ? sizeof(ArrayWrapper) + static_cast<const ArrayWrapper*>(ptr)->accounted_bytes : 0;
 }
 
 static const rb_data_type_t array_data_type = {
@@ -1108,11 +1148,20 @@ struct ArrayCollector {
   std::vector<mx::array>* arrays;
 };
 
-static void collect_arrays_from_tree(VALUE value, std::vector<mx::array>& arrays);
-
-static void collect_arrays_from_tree(VALUE value, std::vector<mx::array>& arrays) {
+static void collect_arrays_from_tree(
+    VALUE value,
+    std::vector<mx::array>& arrays,
+    VALUE* owners = nullptr) {
   if (rb_obj_is_kind_of(value, cArray)) {
     arrays.push_back(array_handle(value));
+    if (owners && arrays.back().nbytes() >= ArrayWrapper::memory_threshold) {
+      // A nested container can change while eval runs without the GVL.
+      // Keep the actual Ruby owners alive and visit only those on return.
+      if (NIL_P(*owners)) {
+        *owners = rb_ary_new();
+      }
+      rb_ary_push(*owners, value);
+    }
     return;
   }
   // Random.state always refers to the calling thread's key, including
@@ -1143,7 +1192,7 @@ static void collect_arrays_from_tree(VALUE value, std::vector<mx::array>& arrays
   if (RB_TYPE_P(value, T_ARRAY)) {
     const long len = RARRAY_LEN(value);
     for (long i = 0; i < len; ++i) {
-      collect_arrays_from_tree(rb_ary_entry(value, i), arrays);
+      collect_arrays_from_tree(rb_ary_entry(value, i), arrays, owners);
     }
     return;
   }
@@ -1156,7 +1205,7 @@ static void collect_arrays_from_tree(VALUE value, std::vector<mx::array>& arrays
       if (hash_value == Qundef) {
         continue;
       }
-      collect_arrays_from_tree(hash_value, arrays);
+      collect_arrays_from_tree(hash_value, arrays, owners);
     }
   }
 }
@@ -2313,7 +2362,7 @@ static VALUE array_initialize(int argc, VALUE* argv, VALUE self) {
 
     ArrayWrapper* wrapper = nullptr;
     TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
-    wrapper->array = array_from_ruby(value, optional_dtype_from_value(dtype));
+    wrapper->replace(array_from_ruby(value, optional_dtype_from_value(dtype)));
     return self;
   } catch (const std::exception& error) {
     raise_std_exception(error);
@@ -2838,8 +2887,8 @@ static VALUE array_basic_slice(VALUE self, VALUE indices, VALUE update) {
       // Keep the result on the receiver. A temporary Ruby array would
       // retain an extra MLX handle until collection and prevent reuse of
       // this buffer on the next update. MLX still protects existing views.
-      wrapper->array = mx::slice_update(
-          src, values, std::move(start), std::move(stop));
+      wrapper->replace(mx::slice_update(
+          src, values, std::move(start), std::move(stop)));
       return self;
     }
     auto view = mx::slice(src, std::move(start), std::move(stop));
@@ -5946,8 +5995,8 @@ static VALUE attention_impl(
     if (append) {
       // Commit both updates only after constructing a valid attention
       // graph. Existing slices keep their old handles, just as with []=.
-      key_cache->array = std::move(keys);
-      value_cache->array = std::move(values);
+      key_cache->replace(std::move(keys));
+      value_cache->replace(std::move(values));
     }
     return output;
   } catch (const std::exception& error) {
@@ -7695,8 +7744,9 @@ static VALUE core_eval(int argc, VALUE* argv, VALUE) {
   try {
     std::vector<mx::array> arrays;
     arrays.reserve(static_cast<size_t>(argc));
+    VALUE owners = Qnil;
     for (int i = 0; i < argc; ++i) {
-      collect_arrays_from_tree(argv[i], arrays);
+      collect_arrays_from_tree(argv[i], arrays, &owners);
     }
 
     struct CoreEvalPayload {
@@ -7706,7 +7756,7 @@ static VALUE core_eval(int argc, VALUE* argv, VALUE) {
     auto core_eval_without_gvl = [](void* arg) -> void* {
       auto* payload = reinterpret_cast<CoreEvalPayload*>(arg);
       try {
-        mx::eval(*payload->arrays);
+        mx::eval(std::move(*payload->arrays));
       } catch (...) {
         payload->error = std::current_exception();
       }
@@ -7719,6 +7769,14 @@ static VALUE core_eval(int argc, VALUE* argv, VALUE) {
     // in the compiler. Release the GVL and handle interrupts on return.
     rb_thread_call_without_gvl(core_eval_without_gvl, &payload, nullptr, nullptr);
     rethrow_captured_exception(payload.error);
+    if (!NIL_P(owners)) {
+      for (long i = 0; i < RARRAY_LEN(owners); ++i) {
+        ArrayWrapper* wrapper = nullptr;
+        TypedData_Get_Struct(rb_ary_entry(owners, i), ArrayWrapper, &array_data_type, wrapper);
+        wrapper->account_memory();
+      }
+      RB_GC_GUARD(owners);
+    }
     return Qnil;
   } catch (const std::exception& error) {
     raise_std_exception(error);
@@ -7741,7 +7799,7 @@ static VALUE core_async_eval(int argc, VALUE* argv, VALUE) {
     auto core_async_eval_without_gvl = [](void* arg) -> void* {
       auto* payload = reinterpret_cast<CoreAsyncEvalPayload*>(arg);
       try {
-        mx::async_eval(*payload->arrays);
+        mx::async_eval(std::move(*payload->arrays));
       } catch (...) {
         payload->error = std::current_exception();
       }
@@ -9563,7 +9621,7 @@ static VALUE array_buffer(VALUE self, VALUE writable) {
     if (RTEST(writable)) {
       ArrayWrapper* wrapper = nullptr;
       TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
-      wrapper->array = std::move(data);
+      wrapper->replace(std::move(data));
     }
     return buffer;
   });
@@ -9627,7 +9685,7 @@ static VALUE array_marshal_load(VALUE self, VALUE state) {
     if (size)
       std::memcpy(result.data<char>(), RSTRING_PTR(bytes), size);
     result.set_status(mx::array::Status::available);
-    wrapper->array = std::move(result);
+    wrapper->replace(std::move(result));
     return self;
   });
 }
@@ -9792,7 +9850,7 @@ static VALUE array_replace(VALUE self, VALUE other) {
   rb_check_frozen(self);
   ArrayWrapper* wrapper = nullptr;
   TypedData_Get_Struct(self, ArrayWrapper, &array_data_type, wrapper);
-  wrapper->array = array_unwrap(other);
+  wrapper->replace(array_unwrap(other));
   return self;
 }
 
