@@ -60,6 +60,11 @@
 - [x] Decode 4-bit affine weights across multiple input rows on x86-64
   Linux CPU. Match MLX's reduction order, retain strided and unaligned
   view support and check asynchronous reads, transforms and live weights.
+- [x] Apply bias-free half-precision linear and tied embedding projections
+  to a single vector with SSE2 on Linux x86-64. Preserve the float32
+  reduction order. Check all float16 and bfloat16 bit patterns, dynamic
+  layouts on replay, pending outputs, transforms and complete SmolLM2
+  logits and cache contents against the original MLX operation.
 - [x] Respect compilation mode, device, custom operands and transforms
   when fusing GPU activations. Verify saturation and half precision.
 - [x] Replay fixed-shape pure MLX graphs without a CPU JIT. Accept live
