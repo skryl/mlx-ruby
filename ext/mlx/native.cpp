@@ -2647,6 +2647,91 @@ static mx::Shape slice_vector(VALUE value) {
   return mx::Shape(values.begin(), values.end());
 }
 
+// The general Ruby indexer handles broadcasting, steps, inserted dimensions,
+// and tensor indices. A basic rectangular view needs only two shape vectors.
+// Return nil to let the general indexer handle anything else (including its
+// existing bounds diagnostics and empty assignment semantics).
+static VALUE array_basic_slice(VALUE self, VALUE indices, VALUE update) {
+  Check_Type(indices, T_ARRAY);
+  try {
+    const auto src = array_unwrap(self);
+    const int ndim = static_cast<int>(src.ndim());
+    const auto count = RARRAY_LEN(indices);
+    if (ndim == 0 || count > ndim + 1 || count == 0) {
+      return Qnil;
+    }
+    static const VALUE all = ID2SYM(rb_intern("all"));
+    static const VALUE ellipsis = ID2SYM(rb_intern("ellipsis"));
+    mx::Shape start(ndim, 0);
+    mx::Shape stop = src.shape();
+    std::vector<int> remove;
+    int axis = 0;
+    bool expanded = false;
+    for (long pos = 0; pos < count; ++pos) {
+      const VALUE index = rb_ary_entry(indices, pos);
+      if (index == ellipsis) {
+        if (expanded) {
+          return Qnil;
+        }
+        expanded = true;
+        axis += ndim + 1 - static_cast<int>(count);
+        continue;
+      }
+      if (axis >= ndim) {
+        return Qnil;
+      }
+      const int size = src.shape(axis);
+      if (RB_FIXNUM_P(index) && NIL_P(update)) {
+        long i = FIX2LONG(index);
+        if (i < 0) {
+          i += size;
+        }
+        if (i < 0 || i >= size) {
+          return Qnil;
+        }
+        start[axis] = i;
+        stop[axis] = i + 1;
+        remove.push_back(axis);
+      } else if (CLASS_OF(index) == rb_cRange) {
+        VALUE first, last;
+        int exclusive;
+        if (!rb_range_values(index, &first, &last, &exclusive) ||
+            !(NIL_P(first) || RB_FIXNUM_P(first)) ||
+            !(NIL_P(last) || RB_FIXNUM_P(last))) {
+          return Qnil;
+        }
+        const auto bound = [size](VALUE v, bool inclusive) {
+          long n = FIX2LONG(v);
+          n += n < 0 ? size : 0;
+          return std::clamp<long>(n + inclusive, 0, size);
+        };
+        start[axis] = NIL_P(first) ? 0 : bound(first, false);
+        stop[axis] = NIL_P(last) ? size : bound(last, !exclusive);
+        if (start[axis] >= stop[axis]) {
+          return Qnil;
+        }
+      } else if (index != all) {
+        return Qnil;
+      }
+      ++axis;
+    }
+    if (!NIL_P(update)) {
+      auto values = array_unwrap(update);
+      if (values.ndim() > src.ndim() || src.size() == 0) {
+        return Qnil;
+      }
+      // MLX casts and broadcasts the update to the slice's shape.
+      return array_wrap(mx::slice_update(
+          src, values, std::move(start), std::move(stop)));
+    }
+    auto view = mx::slice(src, std::move(start), std::move(stop));
+    return array_wrap(remove.empty() ? view : mx::squeeze(view, remove));
+  } catch (const std::exception& error) {
+    raise_std_exception(error);
+    return Qnil;
+  }
+}
+
 static VALUE core_slice(int argc, VALUE* argv, VALUE) {
   try {
     VALUE array;
@@ -9457,6 +9542,8 @@ extern "C" void Init_native(void) {
   rb_define_method(cArray, "/", RUBY_METHOD_FUNC(array_divide), 1);
   rb_define_private_method(
       cArray, "index_first", RUBY_METHOD_FUNC(array_aref), 1);
+  rb_define_private_method(
+      cArray, "basic_slice", RUBY_METHOD_FUNC(array_basic_slice), 2);
   rb_define_private_method(
       cArray, "gather_indices", RUBY_METHOD_FUNC(array_gather), 2);
   rb_define_private_method(
