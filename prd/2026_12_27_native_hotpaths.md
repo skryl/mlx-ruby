@@ -23,6 +23,9 @@
 - [x] Report large, uniquely owned MLX buffers to Ruby after synchronous
   evaluation. Let Ruby choose when to collect. Check nested outputs,
   views, repeated evaluation, replacement, donation and compaction.
+- [x] Keep native function and exporter callbacks valid during Ruby heap
+  compaction. Retrace a new rank after compaction. Release tensors from
+  partially collected trees when Ruby methods raise or throw.
 - [x] Check lazy construction in an isolated process with and without
   another Ruby thread. On Linux CPU, the original code raised the peak
   from 16 to 20 bytes before evaluation. The revised path needs no
@@ -67,8 +70,9 @@
   and configuration data. Check parameter replacement, in-place writes,
   changes to child lists, singleton methods and Ruby GC compaction.
 - [x] Run the combined targeted checks with Ruby 4.0.1 on Linux CPU.
-  All 159 tests and 2,924 assertions passed, including the generated
-  parity test inventory. The first 86 integrated LM tests also passed.
+  All 201 tests and 3,493 assertions passed, including the generated
+  parity test inventory. A separate compaction check with the failing
+  Metal run's seed passed all six activation tests on CPU.
 
 ## Integration
 

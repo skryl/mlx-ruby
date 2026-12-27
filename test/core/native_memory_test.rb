@@ -115,6 +115,65 @@ class NativeMemoryTest < Minitest::Test
     assert_equal 3.0, grad[0].item
   end
 
+  def test_compaction_preserves_ruby_callbacks_for_new_traces
+    results = cpu_memory_checks(<<~'RUBY')
+      require "tmpdir"
+      def increment(x) = x + 1
+      M.enable_compile
+      Dir.mktmpdir do |dir|
+        file = File.join(dir, "trace.mlxfn")
+        exporter = M.exporter(file, ->(x) { x + 3 })
+        compiled = M.native_compile(method(:increment))
+        graph = M::Fast.compile_graph(->(x) { x + 2 })
+        grad = M.native_grad(->(x) { M.square(x).sum })
+        x = M.array([1.0, 2.0])
+        exporter.call(x)
+        M.eval(compiled.call(x), graph.call(x), grad.call(x))
+        GC.verify_compaction_references(double_heap: true)
+        # A new rank forces the compiler to invoke its retained callable.
+        x = x.reshape(1, 2)
+        exporter.call(x)
+        exporter.close
+        imported = M.import_function(file)
+        puts JSON.generate([compiled, graph, grad, imported].map { |fn| fn.call(x).to_a })
+      end
+    RUBY
+    assert_equal [[[2, 3]], [[3, 4]], [[2, 4]], [[4, 5]]], results
+  end
+
+  def test_tree_conversion_releases_tensors_on_ruby_exceptions_and_throws
+    growth = cpu_memory_checks(<<~'RUBY')
+      failure = Struct.new(:error) do
+        def deconstruct
+          throw :cancel, :cancelled if error.nil?
+          raise error
+        end
+      end
+      reason = ArgumentError.new("invalid tree")
+      check = lambda do |operation, error|
+        x = tensor
+        M.eval(x)
+        M.public_send(operation, x, { nested: [failure.new(error)] })
+        raise "missing tree error"
+      rescue ArgumentError => exception
+        raise unless exception.equal?(error)
+      end
+      M.synchronize
+      GC.start
+      before = M.get_active_memory
+      [:eval, :async_eval, :get_array_buffer_size].each do |operation|
+        4.times do
+          check.call(operation, reason)
+          raise "lost throw" unless catch(:cancel) { check.call(operation, nil) } == :cancelled
+        end
+      end
+      M.synchronize
+      GC.start
+      puts JSON.generate(M.get_active_memory - before)
+    RUBY
+    assert_operator growth, :<, 2 * BYTES
+  end
+
   private
 
   # Keep ownership checks independent of other test buffers and device queues.

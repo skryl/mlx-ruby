@@ -263,10 +263,22 @@ static const rb_data_type_t group_data_type = {
     RUBY_TYPED_FREE_IMMEDIATELY,
 };
 
+// Native closures keep the callable's VALUE until the next trace. Marking
+// just the container keeps its entries alive but lets GC.compact move them
+// without updating those C++ captures. Pin each direct reference as well.
+static void mark_function_refs(VALUE refs) {
+  rb_gc_mark(refs);
+  if (RB_TYPE_P(refs, T_ARRAY)) {
+    for (long i = 0; i < RARRAY_LEN(refs); ++i) {
+      rb_gc_mark(RARRAY_AREF(refs, i));
+    }
+  }
+}
+
 static void function_mark(void* ptr) {
   auto* wrapper = static_cast<FunctionWrapper*>(ptr);
   if (wrapper != nullptr) {
-    rb_gc_mark(wrapper->refs);
+    mark_function_refs(wrapper->refs);
   }
 }
 
@@ -289,7 +301,7 @@ static const rb_data_type_t function_data_type = {
 static void function_exporter_mark(void* ptr) {
   auto* wrapper = static_cast<FunctionExporterWrapper*>(ptr);
   if (wrapper != nullptr) {
-    rb_gc_mark(wrapper->refs);
+    mark_function_refs(wrapper->refs);
   }
 }
 
@@ -1144,10 +1156,6 @@ static std::vector<mx::array> array_sequence_from_ruby(VALUE value, bool* was_sc
   return {};
 }
 
-struct ArrayCollector {
-  std::vector<mx::array>* arrays;
-};
-
 static void collect_arrays_from_tree(
     VALUE value,
     std::vector<mx::array>& arrays,
@@ -1198,6 +1206,7 @@ static void collect_arrays_from_tree(
   }
   if (RB_TYPE_P(value, T_HASH)) {
     VALUE keys = rb_funcall(value, cached_intern_id("keys"), 0);
+    Check_Type(keys, T_ARRAY);
     const long len = RARRAY_LEN(keys);
     for (long i = 0; i < len; ++i) {
       VALUE key = rb_ary_entry(keys, i);
@@ -1471,6 +1480,25 @@ static void convert_function_argument(Convert convert) {
   if (conversion.error) {
     std::rethrow_exception(conversion.error);
   }
+}
+
+// Traversing user-defined state or deconstruct methods can raise or throw.
+// Unwind the native handles before resuming the Ruby control flow.
+static mx::Args arrays_from_trees(int argc, const VALUE* argv, VALUE* owners = nullptr) {
+  int state;
+  try {
+    mx::Args arrays;
+    arrays.reserve(static_cast<size_t>(argc));
+    convert_function_argument([&] {
+      for (int i = 0; i < argc; ++i) {
+        collect_arrays_from_tree(argv[i], arrays, owners);
+      }
+    });
+    return arrays;
+  } catch (const FunctionArgumentJump& jump) {
+    state = jump.state;
+  }
+  rb_jump_tag(state);
 }
 
 static mx::Args function_inputs(int argc, VALUE* argv) {
@@ -7742,12 +7770,8 @@ static VALUE core_precompiled_cuda_kernel(int argc, VALUE* argv, VALUE) {
 
 static VALUE core_eval(int argc, VALUE* argv, VALUE) {
   try {
-    std::vector<mx::array> arrays;
-    arrays.reserve(static_cast<size_t>(argc));
     VALUE owners = Qnil;
-    for (int i = 0; i < argc; ++i) {
-      collect_arrays_from_tree(argv[i], arrays, &owners);
-    }
+    auto arrays = arrays_from_trees(argc, argv, &owners);
 
     struct CoreEvalPayload {
       std::vector<mx::array>* arrays;
@@ -7786,11 +7810,7 @@ static VALUE core_eval(int argc, VALUE* argv, VALUE) {
 
 static VALUE core_async_eval(int argc, VALUE* argv, VALUE) {
   try {
-    std::vector<mx::array> arrays;
-    arrays.reserve(static_cast<size_t>(argc));
-    for (int i = 0; i < argc; ++i) {
-      collect_arrays_from_tree(argv[i], arrays);
-    }
+    auto arrays = arrays_from_trees(argc, argv);
 
     struct CoreAsyncEvalPayload {
       std::vector<mx::array>* arrays;
@@ -8212,11 +8232,7 @@ static VALUE core_export_to_dot(int argc, VALUE* argv, VALUE) {
       rb_raise(rb_eArgError, "export_to_dot expects a path and at least one output");
     }
 
-    std::vector<mx::array> outputs;
-    outputs.reserve(static_cast<size_t>(argc - 1));
-    for (int i = 1; i < argc; ++i) {
-      collect_arrays_from_tree(argv[i], outputs);
-    }
+    auto outputs = arrays_from_trees(argc - 1, argv + 1);
 
     std::ofstream out(string_from_ruby(argv[0]));
     if (!out.is_open()) {
@@ -9294,8 +9310,7 @@ static VALUE core_get_memory_limit(VALUE) {
 
 static VALUE core_get_array_buffer_size(VALUE, VALUE trees) {
   return with_mlx_errors([&]() -> VALUE {
-    std::vector<mx::array> arrays;
-    collect_arrays_from_tree(trees, arrays);
+    auto arrays = arrays_from_trees(1, &trees);
     return SIZET2NUM(mx::get_array_buffer_size(arrays));
   });
 }
