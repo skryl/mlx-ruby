@@ -53,6 +53,7 @@
 #include "mlx/utils.h"
 #include "mlx/version.h"
 #include "cpu_rotary.hpp"
+#include "cpu_rms_norm.hpp"
 
 namespace mx = mlx::core;
 namespace mxfft = mlx::core::fft;
@@ -8116,6 +8117,29 @@ static VALUE core_native_linear(int argc, VALUE* argv, VALUE) {
   });
 }
 
+static VALUE core_native_cpu_rms_norm(VALUE, VALUE x, VALUE weight, VALUE eps) {
+  if (rb_class_of(x) != cArray || rb_class_of(weight) != cArray ||
+      mx::default_device().type != mx::Device::cpu) {
+    return Qnil;
+  }
+  return with_mlx_errors([&]() {
+    const auto input = array_handle(x);
+    const auto w = array_handle(weight);
+    if (input.is_tracer() || w.is_tracer() || input.ndim() == 0 || input.size() == 0 ||
+        w.ndim() != 1 || w.shape(0) != input.shape(-1) || w.dtype() != input.dtype() ||
+        (input.dtype() != mx::float32 && input.dtype() != mx::float16 && input.dtype() != mx::bfloat16)) {
+      return Qnil;
+    }
+    const auto stream = mx::to_stream({});
+    const auto values = mx::astype(input, mx::float32, stream);
+    const auto means = mx::mean(mx::square(values, stream), -1, true, stream);
+    const auto epsilon = static_cast<float>(NUM2DBL(eps));
+    return array_wrap(mx::array(
+        input.shape(), input.dtype(), std::make_shared<mlx_ruby::ApplyRMSNorm>(stream, epsilon),
+        {input, means, w}));
+  });
+}
+
 static VALUE core_native_apply_rotary(VALUE, VALUE x, VALUE phases) {
   if (rb_class_of(x) != cArray || rb_class_of(phases) != cArray) {
     return Qnil;
@@ -9644,6 +9668,8 @@ extern "C" void Init_native(void) {
       rb_singleton_class(mCore), "native_linear", RUBY_METHOD_FUNC(core_native_linear), -1);
   rb_define_private_method(
       rb_singleton_class(mCore), "native_apply_rotary", RUBY_METHOD_FUNC(core_native_apply_rotary), 2);
+  rb_define_private_method(
+      rb_singleton_class(mCore), "native_cpu_rms_norm", RUBY_METHOD_FUNC(core_native_cpu_rms_norm), 3);
   rb_define_private_method(
       rb_singleton_class(mCore), "native_silu", RUBY_METHOD_FUNC(core_native_silu), 1);
   rb_define_private_method(

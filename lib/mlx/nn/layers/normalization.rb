@@ -61,7 +61,12 @@ module MLX
       end
 
       def call(x)
-        MLX::Core.rms_norm(x, weight, @eps)
+        w = weight
+        unless training
+          result = MLX::Core.__send__(:native_cpu_rms_norm, x, w, @eps)
+          return result if result
+        end
+        MLX::Core.rms_norm(x, w, @eps)
       end
     end
 
