@@ -40,6 +40,12 @@ module MLX
       extend Namespace
       forward :cross_entropy, :cuda_kernel, :gated_delta_update, :layer_norm, :metal_kernel,
               :precompiled_cuda_kernel, :rms_norm, :rope, :scaled_dot_product_attention
+
+      if Core.respond_to?(:native_prefix_attention, true)
+        def self.prefix_attention(q, k, v, length, scale:, mask: nil, sinks: nil, stream: nil)
+          Core.__send__(:native_prefix_attention, q, k, v, length, scale, mask, sinks, stream)
+        end
+      end
     end
 
     module Distributed

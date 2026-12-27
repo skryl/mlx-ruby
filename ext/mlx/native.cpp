@@ -5764,30 +5764,18 @@ static VALUE core_rope(int argc, VALUE* argv, VALUE) {
   }
 }
 
-static VALUE core_scaled_dot_product_attention(int argc, VALUE* argv, VALUE) {
+static VALUE attention_impl(
+    VALUE q,
+    VALUE k,
+    VALUE v,
+    VALUE scale,
+    VALUE mask,
+    VALUE sinks,
+    VALUE stream,
+    VALUE window_size,
+    VALUE force_fused,
+    std::optional<int> length = std::nullopt) {
   try {
-    VALUE q;
-    VALUE k;
-    VALUE v;
-    VALUE scale;
-    VALUE mask;
-    VALUE sinks;
-    VALUE stream;
-    VALUE window_size, force_fused;
-    rb_scan_args(
-        argc,
-        argv,
-        "36",
-        &q,
-        &k,
-        &v,
-        &scale,
-        &mask,
-        &sinks,
-        &stream,
-        &window_size,
-        &force_fused);
-
     std::string mask_mode;
     std::optional<mx::array> mask_arr = std::nullopt;
     if (!NIL_P(mask)) {
@@ -5800,23 +5788,64 @@ static VALUE core_scaled_dot_product_attention(int argc, VALUE* argv, VALUE) {
 
     auto sinks_v = optional_array_from_value(sinks);
     const float scale_v = NIL_P(scale) ? 1.0f : static_cast<float>(NUM2DBL(scale));
+    auto stream_v = stream_or_device_from_value(stream);
+
+    // Keep prefix views inside the MLX graph. Ruby wrappers for these
+    // views would retain the full buffers after evaluation until GC.
+    auto kv_input = [&](VALUE value, const char* name) {
+      auto x = array_from_ruby(value, std::nullopt);
+      if (!length) {
+        return x;
+      }
+      if (x.ndim() != 4) {
+        throw std::invalid_argument(
+            std::string("prefix_attention expects rank-4 ") + name);
+      }
+      if (*length > x.shape(2)) {
+        throw std::invalid_argument(
+            "prefix_attention length " + std::to_string(*length) +
+            " exceeds " + name + " capacity " + std::to_string(x.shape(2)));
+      }
+      auto stop = x.shape();
+      stop[2] = *length;
+      return mx::slice(x, mx::Shape(4, 0), std::move(stop), stream_v);
+    };
 
     return array_wrap(
         mxfast::scaled_dot_product_attention(
             array_from_ruby(q, std::nullopt),
-            array_from_ruby(k, std::nullopt),
-            array_from_ruby(v, std::nullopt),
+            kv_input(k, "keys"),
+            kv_input(v, "values"),
             scale_v,
             optional_int(window_size).value_or(-1),
             mask_mode,
             mask_arr,
             sinks_v,
             RTEST(force_fused),
-            stream_or_device_from_value(stream)));
+            stream_v));
   } catch (const std::exception& error) {
     raise_std_exception(error);
     return Qnil;
   }
+}
+
+static VALUE core_scaled_dot_product_attention(int argc, VALUE* argv, VALUE) {
+  VALUE q, k, v, scale, mask, sinks, stream, window_size, force_fused;
+  rb_scan_args(
+      argc, argv, "36", &q, &k, &v, &scale, &mask, &sinks, &stream, &window_size, &force_fused);
+  return attention_impl(q, k, v, scale, mask, sinks, stream, window_size, force_fused);
+}
+
+static VALUE core_prefix_attention(
+    VALUE, VALUE q, VALUE k, VALUE v, VALUE length, VALUE scale, VALUE mask, VALUE sinks, VALUE stream) {
+  if (!RB_INTEGER_TYPE_P(length)) {
+    rb_raise(rb_eTypeError, "length must be an integer");
+  }
+  const int n = NUM2INT(length);
+  if (n <= 0) {
+    rb_raise(rb_eArgError, "length must be positive");
+  }
+  return attention_impl(q, k, v, scale, mask, sinks, stream, Qnil, Qfalse, n);
 }
 
 static VALUE core_abs(VALUE, VALUE array) {
@@ -9854,6 +9883,8 @@ extern "C" void Init_native(void) {
       "scaled_dot_product_attention",
       RUBY_METHOD_FUNC(core_scaled_dot_product_attention),
       -1);
+  rb_define_private_method(
+      rb_singleton_class(mCore), "native_prefix_attention", RUBY_METHOD_FUNC(core_prefix_attention), 8);
   rb_define_singleton_method(mCore, "arange", RUBY_METHOD_FUNC(core_arange), -1);
   rb_define_singleton_method(
       mCore, "linspace", RUBY_METHOD_FUNC(core_linspace), 6);
