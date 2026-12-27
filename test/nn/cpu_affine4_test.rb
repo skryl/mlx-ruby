@@ -45,6 +45,24 @@ class CPUAffine4Test < Minitest::Test
     end
   end
 
+  def test_one_token_projects_adjacent_columns_in_scalar_reduction_order
+    MX.stream(MX.cpu) do
+      [MX.bfloat16, MX.float16].each do |dtype|
+        [[64, 4], [128, 12], [576, 192], [1024, 16], [3072, 64]].each do |width, size|
+          layer = quantized_linear(width, size, dtype)
+          x = input([1, 1, width], dtype)
+          # Mix large and tiny operands to catch regrouped additions.
+          x = x * MX.array([1.0, 0.003, -64.0, 0.17] * (width / 4), dtype)
+          expected = reference(layer, x)
+          output = layer.call(x)
+          MX.async_eval(expected, output)
+          assert MX.array_equal(expected, output), "#{dtype}, #{width} x #{size}"
+          assert MX.array_equal(expected.reshape(-1), layer.call(x.reshape(-1)))
+        end
+      end
+    end
+  end
+
   def test_contiguous_replay_falls_back_for_strided_inputs_and_weights
     MX.stream(MX.cpu) do
       dtype = MX.float16

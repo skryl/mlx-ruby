@@ -80,12 +80,21 @@ Layers
    TransformerEncoderLayer
    Upsample
 
-Quantized inference on x86-64 Linux
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+CPU projections on x86-64 Linux
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+For a single input vector, bias-free ``MLX::NN::Linear`` and
+``MLX::NN::Embedding#as_linear`` compute independent output channels in
+parallel with SSE2. This path uses float16 or bfloat16 for both inputs
+and weights, an input width divisible by four and an output width
+divisible by eight. Traced inputs and unsupported layouts use the
+ordinary MLX matrix multiplication.
 
 In evaluation mode, ``MLX::NN::QuantizedLinear`` and
 ``MLX::NN::QuantizedEmbedding#as_linear`` can reuse a decoded 4-bit
-weight across several input rows on CPU. This path supports affine
+weight across several input rows. During single-token decoding they
+compute four output channels together when the output width is a
+multiple of four. This path supports affine
 groups of 64 with matching float16 or bfloat16 activations, scales and
 biases. It accumulates in float32 and accepts the standard MLX packed
 weights. Training, tracing and other formats use MLX's usual quantized
